@@ -232,12 +232,22 @@ pub fn request(_: &str) -> io::Result<Credential> {
 #[cfg(unix)]
 pub struct DesktopRequest {
     pub origin: String,
+    /// The browser that started the relay, checked by its code signature on macOS.
+    /// `None` where no check exists.
+    pub requester: Option<String>,
     pub deadline: Instant,
     stream: std::os::unix::net::UnixStream,
 }
 #[cfg(unix)]
 impl DesktopRequest {
+    /// Fails with `PermissionDenied` when the requester cannot be verified.
     pub fn connect(link: &str) -> io::Result<Self> {
+        Self::connect_with(link, super::requester::verify)
+    }
+    fn connect_with(
+        link: &str,
+        verify: impl FnOnce(&std::os::unix::net::UnixStream) -> io::Result<Option<String>>,
+    ) -> io::Result<Self> {
         let url = url::Url::parse(link).map_err(io::Error::other)?;
         let pairs: Vec<_> = url.query_pairs().collect();
         if url.scheme() != "lockbox"
@@ -256,6 +266,8 @@ impl DesktopRequest {
         let mut stream = std::os::unix::net::UnixStream::connect(socket_path(token)?)?;
         stream.set_read_timeout(Some(Duration::from_secs(1)))?;
         stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+        // Whoever made the socket also picked the token and will pick the website.
+        let requester = verify(&stream)?;
         write_frame(&mut stream, &token)?;
         let hello: Hello = read_frame(&mut stream)?;
         let origin = super::origin(&hello.origin)
@@ -263,6 +275,7 @@ impl DesktopRequest {
             .ascii_serialization();
         Ok(Self {
             origin,
+            requester,
             deadline: Instant::now() + TIMEOUT,
             stream,
         })
@@ -295,6 +308,11 @@ pub fn has_match(origin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The relay in these tests is the test process, which no browser started.
+    #[cfg(unix)]
+    fn connect_trusted(link: &str) -> io::Result<DesktopRequest> {
+        DesktopRequest::connect_with(link, |_| Ok(Some("Example browser".into())))
+    }
     #[test]
     fn token_rejects_paths_and_short_values() {
         for value in ["../socket", "", "ABC", &"g".repeat(64)] {
@@ -313,8 +331,9 @@ mod tests {
                 let link = link.to_owned();
                 assert!(!link.contains("accounts.example"));
                 desktop = Some(std::thread::spawn(move || {
-                    let request = DesktopRequest::connect(&link).unwrap();
+                    let request = connect_trusted(&link).unwrap();
                     assert_eq!(request.origin, "https://accounts.example");
+                    assert_eq!(request.requester.as_deref(), Some("Example browser"));
                     assert!(request.active());
                     request
                         .respond(approve.then(|| Credential {
@@ -327,7 +346,7 @@ mod tests {
             });
             desktop.unwrap().join().unwrap();
             assert!(
-                DesktopRequest::connect(&used_link).is_err(),
+                connect_trusted(&used_link).is_err(),
                 "consumed link cannot be replayed"
             );
             assert_eq!(
@@ -359,7 +378,7 @@ mod tests {
             });
             let link = link.to_owned();
             desktop = Some(std::thread::spawn(move || {
-                DesktopRequest::connect(&link)?.respond(Some(Credential {
+                connect_trusted(&link)?.respond(Some(Credential {
                     username: Zeroizing::new("fictional-user".into()),
                     password: Zeroizing::new("fictional-password".into()),
                 }))
@@ -419,7 +438,7 @@ mod tests {
             let path = socket_path(token).unwrap();
             let link = link.to_owned();
             desktop = Some(std::thread::spawn(move || {
-                let request = DesktopRequest::connect(&link).unwrap();
+                let request = connect_trusted(&link).unwrap();
                 // Wait for the relay to finish the handshake on its side.
                 std::thread::sleep(Duration::from_millis(200));
                 let unlinked = !path.exists();
@@ -445,6 +464,7 @@ mod tests {
             let (stream, peer) = std::os::unix::net::UnixStream::pair().unwrap();
             let request = DesktopRequest {
                 origin: "https://accounts.example".into(),
+                requester: None,
                 deadline: if expired {
                     Instant::now() - Duration::from_secs(1)
                 } else {
@@ -466,6 +486,42 @@ mod tests {
             );
         }
     }
+    /// The relay here is this test process, started by the test runner. Neither is a
+    /// signed browser app, so the desktop must refuse before it learns the website.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_refuses_requests_not_started_by_a_signed_browser() {
+        let mut desktop = None;
+        let result = request_with("https://accounts.example/login", |link| {
+            let link = link.to_owned();
+            desktop = Some(std::thread::spawn(move || {
+                let refused = match DesktopRequest::connect(&link) {
+                    Ok(request) => {
+                        let _ = request.respond(None);
+                        false
+                    }
+                    Err(error) => error.kind() == io::ErrorKind::PermissionDenied,
+                };
+                if refused {
+                    // Cancel by hand, so the relay stops waiting for a desktop.
+                    let token = link.rsplit('=').next().unwrap();
+                    let mut stream =
+                        std::os::unix::net::UnixStream::connect(socket_path(token).unwrap())
+                            .unwrap();
+                    write_frame(&mut stream, &token).unwrap();
+                    let _: Hello = read_frame(&mut stream).unwrap();
+                    write_frame(&mut stream, &None::<Credential>).unwrap();
+                }
+                refused
+            }));
+            Ok(())
+        });
+        assert!(
+            desktop.unwrap().join().unwrap(),
+            "a request from an unverified process must be refused"
+        );
+        assert!(result.is_err());
+    }
     #[cfg(unix)]
     #[test]
     fn desktop_rejects_untrusted_callback_urls() {
@@ -476,7 +532,7 @@ mod tests {
             "lockbox://user@browser/fill?request=bad",
             "lockbox://browser/fill?request=../socket",
         ] {
-            assert!(DesktopRequest::connect(link).is_err());
+            assert!(connect_trusted(link).is_err());
         }
     }
 }
