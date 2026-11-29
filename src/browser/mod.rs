@@ -10,6 +10,8 @@ pub mod bridge;
 pub(crate) mod index;
 #[cfg(unix)]
 mod requester;
+#[cfg(unix)]
+mod responder;
 const MAX_MESSAGE: usize = 64 * 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -153,6 +155,9 @@ pub fn run() -> io::Result<()> {
         let outcome = match &response {
             Ok(data) => Outcome::Ok {
                 data: Data::Credential(data),
+            },
+            Err(error) if bridge::answered_by_another_app(error) => Outcome::Error {
+                error: "Another app answered the Lockbox link, so the website was not shared with it. Quit other Lockbox copies and open the Lockbox app this browser host belongs to; see the browser guide.",
             },
             Err(_) => Outcome::Error {
                 error: "Desktop request cancelled or timed out. Check Lockbox installation and try again.",

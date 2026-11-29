@@ -141,6 +141,16 @@ The popup can close while the app is in front; the background keeps the request.
 Reopening it shows progress and a **Cancel request** button. Requests expire after
 two minutes. Closing the browser connection or cancelling rejects pending consent.
 
+**Another app answered the Lockbox link**: Launch Services gave the link to an
+app that is not the Lockbox of this relay, such as a second copy of Lockbox.app
+in another folder. The website was not shared with it. Quit other Lockbox copies
+and remove copies you no longer use. If your Lockbox.app lives somewhere other
+than the places listed under **Security boundary**, register the native host from
+that bundle (`…/Lockbox.app/Contents/MacOS/lockbox-browser-host`) instead; see
+**Registration refuses to overwrite** above for replacing a manifest. Setups
+made as described here, from `target/` or from a Lockbox.app in Applications,
+need no new registration.
+
 No exact match: add/edit the login in Lockbox, or unlock the vault containing it.
 Autofill uses exact HTTPS scheme/host/effective port. Navigation or changed forms
 can block filling even after approval; retry from the intended login page.
@@ -170,6 +180,15 @@ unambiguous. Shadow DOM and username-only steps require manual entry.
   native manifest must point to the relay binary itself, not to a wrapper script.
   After a browser updates itself, restart it if requests are refused. Linux does
   not check the requester.
+- Any app can claim the `lockbox://` scheme, so the deep link may reach another
+  app. On macOS the relay asks the kernel which process answered and accepts only
+  a Lockbox app that belongs with this relay, before it discloses the website or
+  accepts a login: the bundle the relay is in, the `lockbox` binary next to it,
+  `target/Lockbox.app` next to a `target/release` relay (made by
+  `setup-desktop.mjs`), or `Lockbox.app` in `/Applications` or `~/Applications`.
+  Any other app, including an old copy of Lockbox elsewhere, learns only the
+  random request identifier, and the request fails at once. Linux does not check
+  which app answered.
 - Unlocking does not approve autofill. The user selects an exact-origin account
   in the app. Approval rechecks the current unlocked vault and entry origin.
 - The extension checks the active tab before and after desktop consent. The page

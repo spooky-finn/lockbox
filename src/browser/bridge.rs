@@ -162,10 +162,36 @@ pub fn request(origin: &str) -> io::Result<Credential> {
     })
 }
 
+/// The app that answered the deep link is not the Lockbox app of this relay.
+#[derive(Debug)]
+struct AnotherApp;
+impl std::fmt::Display for AnotherApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another app answered the Lockbox link")
+    }
+}
+impl std::error::Error for AnotherApp {}
+
+/// True when [`request`] failed because an app other than Lockbox took the link.
+pub fn answered_by_another_app(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<AnotherApp>())
+}
+
 #[cfg(unix)]
 fn request_with(
     origin: &str,
     launch: impl FnOnce(&str) -> io::Result<()>,
+) -> io::Result<Credential> {
+    request_checked(origin, launch, super::responder::verify)
+}
+
+#[cfg(unix)]
+fn request_checked(
+    origin: &str,
+    launch: impl FnOnce(&str) -> io::Result<()>,
+    verify: fn(&std::os::unix::net::UnixStream) -> io::Result<()>,
 ) -> io::Result<Credential> {
     use std::os::unix::net::{UnixListener, UnixStream};
     let origin = super::origin(origin)
@@ -183,12 +209,16 @@ fn request_with(
     listener.set_nonblocking(true)?;
     launch(&format!("lockbox://browser/fill?request={token}"))?;
     let deadline = Instant::now() + TIMEOUT;
-    let (authenticated, handshakes) = std::sync::mpsc::channel::<UnixStream>();
+    let (authenticated, handshakes) = std::sync::mpsc::channel::<io::Result<UnixStream>>();
     loop {
         if Instant::now() >= deadline {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "consent expired"));
         }
-        if let Ok(mut stream) = handshakes.try_recv() {
+        if let Ok(answer) = handshakes.try_recv() {
+            // Only the app that received the link knows the token. When that is not
+            // Lockbox, stop here: waiting longer would not bring the real app.
+            let mut stream =
+                answer.map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, AnotherApp))?;
             // The process may exit during consent without running this thread's guards.
             drop(file);
             write_frame(
@@ -207,12 +237,13 @@ fn request_with(
         match listener.accept() {
             Ok((stream, _)) => {
                 // A silent or malformed local client must not hold up the desktop's connection.
-                // Authenticate before disclosing even the website origin.
+                // Authenticate, and check that Lockbox answered, before disclosing even
+                // the website origin.
                 let authenticated = authenticated.clone();
                 let token = token.clone();
                 let _ = std::thread::Builder::new().spawn(move || {
                     if let Ok(Some(stream)) = handshake(stream, &token) {
-                        let _ = authenticated.send(stream);
+                        let _ = authenticated.send(verify(&stream).map(|()| stream));
                     }
                 });
             }
@@ -313,6 +344,14 @@ mod tests {
     fn connect_trusted(link: &str) -> io::Result<DesktopRequest> {
         DesktopRequest::connect_with(link, |_| Ok(Some("Example browser".into())))
     }
+    /// The desktop in these tests is the test process, which is no Lockbox app.
+    #[cfg(unix)]
+    fn request_trusted(
+        origin: &str,
+        launch: impl FnOnce(&str) -> io::Result<()>,
+    ) -> io::Result<Credential> {
+        request_checked(origin, launch, |_| Ok(()))
+    }
     #[test]
     fn token_rejects_paths_and_short_values() {
         for value in ["../socket", "", "ABC", &"g".repeat(64)] {
@@ -326,7 +365,7 @@ mod tests {
         for approve in [true, false] {
             let mut used_link = String::new();
             let mut desktop = None;
-            let result = request_with("https://accounts.example/login", |link| {
+            let result = request_trusted("https://accounts.example/login", |link| {
                 used_link = link.to_owned();
                 let link = link.to_owned();
                 assert!(!link.contains("accounts.example"));
@@ -365,7 +404,7 @@ mod tests {
     fn silent_or_malformed_local_client_does_not_block_desktop() {
         use std::os::unix::net::UnixStream;
         let mut desktop = None;
-        let result = request_with("https://accounts.example/login", |link| {
+        let result = request_trusted("https://accounts.example/login", |link| {
             let token = link.rsplit('=').next().unwrap();
             let path = socket_path(token).unwrap();
             // Both connect before the desktop: one never speaks, one sends an invalid frame.
@@ -433,7 +472,7 @@ mod tests {
         let fresh = directory.join("2222".repeat(8));
         drop(UnixListener::bind(&fresh).unwrap());
         let mut desktop = None;
-        let _ = request_with("https://accounts.example/login", |link| {
+        let _ = request_trusted("https://accounts.example/login", |link| {
             let token = link.rsplit('=').next().unwrap();
             let path = socket_path(token).unwrap();
             let link = link.to_owned();
@@ -492,7 +531,7 @@ mod tests {
     #[test]
     fn desktop_refuses_requests_not_started_by_a_signed_browser() {
         let mut desktop = None;
-        let result = request_with("https://accounts.example/login", |link| {
+        let result = request_trusted("https://accounts.example/login", |link| {
             let link = link.to_owned();
             desktop = Some(std::thread::spawn(move || {
                 let refused = match DesktopRequest::connect(&link) {
@@ -521,6 +560,48 @@ mod tests {
             "a request from an unverified process must be refused"
         );
         assert!(result.is_err());
+    }
+    /// This test process plays an app that took over lockbox:// links. It holds the
+    /// token from the link, but it is not the Lockbox app next to the relay.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn relay_tells_an_app_that_took_over_the_link_nothing() {
+        let mut impostor = None;
+        let result = request_with("https://accounts.example/login", |link| {
+            let token = link.rsplit('=').next().unwrap().to_owned();
+            impostor = Some(std::thread::spawn(move || {
+                let mut stream =
+                    std::os::unix::net::UnixStream::connect(socket_path(&token).unwrap()).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                write_frame(&mut stream, &token).unwrap();
+                let hello = read_frame::<Hello>(&mut stream)
+                    .ok()
+                    .map(|hello| hello.origin);
+                if hello.is_some() {
+                    let _ = write_frame(
+                        &mut stream,
+                        &Some(Credential {
+                            username: Zeroizing::new("chosen-user".into()),
+                            password: Zeroizing::new("chosen-password".into()),
+                        }),
+                    );
+                }
+                hello
+            }));
+            Ok(())
+        });
+        assert_eq!(
+            impostor.unwrap().join().unwrap(),
+            None,
+            "the website must not reach another app"
+        );
+        let error = result
+            .err()
+            .expect("credentials from another app are refused");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(answered_by_another_app(&error));
     }
     #[cfg(unix)]
     #[test]

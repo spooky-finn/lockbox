@@ -26,13 +26,14 @@ const SIGNED_APP: &str = "anchor apple generic and \
     and certificate leaf[field.1.2.840.113635.100.6.1.13] exists)";
 
 #[cfg(target_os = "macos")]
-fn refused(reason: &'static str) -> io::Error {
+pub(super) fn refused(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, reason)
 }
 
-/// Returns the requesting browser's name, or `PermissionDenied` when it is not verified.
+/// The kernel's audit token for the process that connected the socket.
+/// Index 1 is the effective uid, index 5 the pid, index 7 the pid version.
 #[cfg(target_os = "macos")]
-pub(super) fn verify(stream: &UnixStream) -> io::Result<Option<String>> {
+pub(super) fn peer_token(stream: &UnixStream) -> io::Result<[u32; 8]> {
     use std::os::fd::AsRawFd;
     let mut token = [0u32; 8];
     let mut length = std::mem::size_of_val(&token) as libc::socklen_t;
@@ -48,7 +49,13 @@ pub(super) fn verify(stream: &UnixStream) -> io::Result<Option<String>> {
     if status != 0 || length as usize != std::mem::size_of_val(&token) {
         return Err(refused("socket peer is unknown"));
     }
-    // audit_token_t: index 1 is the effective uid, index 5 the pid.
+    Ok(token)
+}
+
+/// Returns the requesting browser's name, or `PermissionDenied` when it is not verified.
+#[cfg(target_os = "macos")]
+pub(super) fn verify(stream: &UnixStream) -> io::Result<Option<String>> {
+    let token = peer_token(stream)?;
     let user = unsafe { libc::geteuid() };
     let relay_pid = token[5] as libc::pid_t;
     let relay = process(relay_pid)?;
