@@ -106,22 +106,74 @@ fn signed_app(pid: libc::pid_t) -> io::Result<String> {
     let requirement: SecRequirement = SIGNED_APP.parse().map_err(io::Error::other)?;
     code.check_validity(Flags::NONE, &requirement)
         .map_err(|_| refused("requesting app is not a signed browser"))?;
-    code.path(Flags::NONE)
+    let bundle = code
+        .path(Flags::NONE)
         .ok()
         .and_then(|url| url.to_path())
-        .and_then(|path| app_name(&path))
-        .ok_or_else(|| refused("requesting program is not an app"))
+        .is_some_and(|path| path.extension().is_some_and(|ext| ext == "app"));
+    if !bundle {
+        return Err(refused("requesting program is not an app"));
+    }
+    // The folder name is not covered by the signature (a renamed copy of any signed
+    // app keeps a valid signature), so the prompt uses the sealed Info.plist.
+    signed_name(&code)
+        .and_then(|name| clean_name(&name))
+        .ok_or_else(|| refused("requesting app has no signed name"))
 }
 
-/// The bundle's own name, without characters that could disguise it in the prompt.
+/// CFBundleDisplayName or CFBundleName from the Info.plist sealed by the signature.
 #[cfg(target_os = "macos")]
-fn app_name(path: &std::path::Path) -> Option<String> {
-    if path.extension()? != "app" {
+fn signed_name(code: &security_framework::os::macos::code_signing::SecCode) -> Option<String> {
+    use core_foundation::{
+        base::{CFType, TCFType},
+        dictionary::{CFDictionary, CFDictionaryRef},
+        string::{CFString, CFStringRef},
+    };
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        static kSecCodeInfoPList: CFStringRef;
+        fn SecCodeCopySigningInformation(
+            code: *const std::ffi::c_void,
+            flags: u32,
+            information: *mut CFDictionaryRef,
+        ) -> i32;
+    }
+    const SIGNING_INFORMATION: u32 = 1 << 1;
+    let mut information: CFDictionaryRef = std::ptr::null();
+    // A SecCodeRef is accepted wherever a SecStaticCodeRef is expected.
+    let status = unsafe {
+        SecCodeCopySigningInformation(
+            code.as_concrete_TypeRef().cast(),
+            SIGNING_INFORMATION,
+            &mut information,
+        )
+    };
+    if status != 0 || information.is_null() {
         return None;
     }
-    let name: String = path
-        .file_stem()?
-        .to_str()?
+    let information: CFDictionary<CFString, CFType> =
+        unsafe { CFDictionary::wrap_under_create_rule(information) };
+    let key = unsafe { CFString::wrap_under_get_rule(kSecCodeInfoPList) };
+    let plist = information
+        .find(&key)?
+        .downcast::<CFDictionary>()
+        .map(|plist| unsafe {
+            CFDictionary::<CFString, CFType>::wrap_under_get_rule(plist.as_concrete_TypeRef())
+        })?;
+    ["CFBundleDisplayName", "CFBundleName"]
+        .into_iter()
+        .find_map(|field| {
+            plist
+                .find(CFString::from_static_string(field))?
+                .downcast::<CFString>()
+                .map(|name| name.to_string())
+        })
+}
+
+/// The app's name, without characters that could disguise it in the prompt.
+#[cfg(target_os = "macos")]
+fn clean_name(name: &str) -> Option<String> {
+    let name: String = name
         .chars()
         .filter(|&c| {
             !c.is_control()
@@ -137,24 +189,42 @@ fn app_name(path: &std::path::Path) -> Option<String> {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use security_framework::os::macos::code_signing::{Flags, SecRequirement, SecStaticCode};
+    use security_framework::os::macos::code_signing::{
+        Flags, SecCode, SecRequirement, SecStaticCode,
+    };
 
     #[test]
-    fn prompt_names_only_app_bundles() {
-        use std::path::Path;
-        for (path, name) in [
-            (
-                "/Applications/Example Browser.app/",
-                Some("Example Browser"),
-            ),
-            ("/Applications/Example.app", Some("Example")),
-            ("/Applications/Exa\u{202E}ppa.app", Some("Exappa")),
-            ("/Applications/\u{200B}.app", None),
-            ("/usr/local/bin/example", None),
-            ("/Applications/Example.app/Contents/MacOS/example", None),
+    fn prompt_names_are_cleaned() {
+        for (raw, name) in [
+            ("Example Browser", Some("Example Browser")),
+            (" Example ", Some("Example")),
+            ("Exa\u{202E}ppa", Some("Exappa")),
+            ("\u{200B}", None),
+            ("", None),
         ] {
-            assert_eq!(app_name(Path::new(path)).as_deref(), name, "{path}");
+            assert_eq!(clean_name(raw).as_deref(), name, "{raw:?}");
         }
+    }
+
+    #[test]
+    fn prompt_name_comes_from_the_signed_info_plist() {
+        use security_framework::os::macos::code_signing::GuestAttributes;
+        // Any running signed process works; Finder is always there.
+        let finder = std::process::Command::new("/usr/bin/pgrep")
+            .args(["-x", "Finder"])
+            .output()
+            .unwrap();
+        let Some(pid) = String::from_utf8_lossy(&finder.stdout)
+            .lines()
+            .next()
+            .and_then(|pid| pid.trim().parse::<libc::pid_t>().ok())
+        else {
+            return; // headless runner without a Finder
+        };
+        let mut attributes = GuestAttributes::new();
+        attributes.set_pid(pid);
+        let code = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE).unwrap();
+        assert_eq!(signed_name(&code).as_deref(), Some("Finder"));
     }
 
     #[test]
