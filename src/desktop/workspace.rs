@@ -239,6 +239,22 @@ impl Unlocked {
         }
     }
 
+    /// Runs only after the user confirmed it: empties Trash, or erases the
+    /// selected record's history. Local vaults only; nothing runs on its own.
+    pub(crate) fn erase_history(&mut self, trash: bool) {
+        if !self.editor_is_clear() {
+            return;
+        }
+        let result = if trash {
+            self.vault.empty_trash()
+        } else if let Some(id) = self.selected.clone() {
+            self.vault.clear_record_history(&id)
+        } else {
+            return;
+        };
+        self.error = result.err().map(|error| format!("Could not save: {error}"));
+    }
+
     pub(crate) fn open_settings(&mut self) {
         if !self.editor_is_clear() {
             return;

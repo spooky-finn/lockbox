@@ -64,6 +64,8 @@ pub enum VaultError {
     RenameRequiresLocalVault,
     #[error("only open local vault files can be deleted")]
     DeleteRequiresLocalVault,
+    #[error("history and trash of a shared vault cannot be erased from one device")]
+    SharedHistoryKept,
     #[error("this is not a lockbox file or it is truncated")]
     NotAVault,
     #[error("format version {0} is not supported")]

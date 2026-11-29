@@ -110,6 +110,50 @@ fn history_hides_secrets_and_trash_restores_record() {
 }
 
 #[test]
+fn local_history_and_trash_offer_erasing_only_behind_a_confirmation() {
+    use crate::desktop::workspace::Page;
+    let mut dom = mounted();
+    update(&mut dom, |state| {
+        edit_unlocked(state, |u| {
+            u.vault.save_changes().unwrap();
+            u.vault.test_entries_mut()[0].password = "new-history-secret".into();
+            u.vault.save_changes().unwrap();
+            u.open_records_page(Page::History);
+        })
+    });
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Очистить историю"));
+    assert!(!html.contains("erase-history-dialog"));
+    assert!(!html.contains("подписанный журнал"));
+    update(&mut dom, |state| {
+        edit_unlocked(state, |u| {
+            assert_eq!(u.vault.record_history().unwrap().len(), 2);
+            u.erase_history(false);
+            assert!(u.error.is_none());
+            assert!(u.vault.record_history().unwrap().is_empty());
+            assert_eq!(u.vault.entries().len(), 1);
+            u.delete_selected().unwrap();
+            u.open_records_page(Page::Trash);
+        })
+    });
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Очистить корзину"));
+    assert!(html.contains("Восстановить"));
+    assert!(!html.contains("erase-history-dialog"));
+    update(&mut dom, |state| {
+        edit_unlocked(state, |u| {
+            u.erase_history(true);
+            assert!(u.error.is_none());
+            assert!(u.vault.trash().unwrap().is_empty());
+            assert!(u.vault.record_history().unwrap().is_empty());
+        })
+    });
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Корзина пуста"));
+    assert!(!html.contains("Очистить корзину"));
+}
+
+#[test]
 fn trash_dialog_escape_keeps_the_record_open_and_confirmation_trashes_it() {
     use crate::desktop::context::Session;
     use dioxus::{
