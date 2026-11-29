@@ -2,7 +2,9 @@
 import { mkdir, writeFile, stat } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { resolve, join, isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { ensureGeckoId } from "./gecko-id.mjs";
 
 const { values } = parseArgs({ options: {
   browser: { type: "string" }, "extension-id": { type: "string" }, host: { type: "string" },
@@ -32,11 +34,22 @@ if (!directory) {
   directory = join(homedir(), paths[values.browser]);
 }
 await mkdir(directory, { recursive: true, mode: 0o700 });
+const destination = join(directory, "app.lockbox.browser.json");
+let geckoId;
+if (values.browser === "firefox") {
+  // Refuse before creating an add-on ID, so an existing setup keeps its current build ID.
+  if (await stat(destination).then(() => true, (error) => { if (error.code === "ENOENT") return false; throw error; })) {
+    throw new Error(`Native manifest already exists: ${destination}. Inspect it; see README.md before replacing it.`);
+  }
+  geckoId = await ensureGeckoId(fileURLToPath(new URL("../", import.meta.url)));
+}
 const manifest = {
   name: "app.lockbox.browser", description: "Lockbox encrypted vault companion", path: host, type: "stdio",
-  ...(values.browser === "firefox" ? { allowed_extensions: ["lockbox@lockbox.local"] } :
+  ...(values.browser === "firefox" ? { allowed_extensions: [geckoId] } :
     { allowed_origins: [`chrome-extension://${values["extension-id"]}/`] }),
 };
-const destination = join(directory, "app.lockbox.browser.json");
 await writeFile(destination, JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600, flag: "wx" });
 console.log(`Registered ${values.browser}: ${destination}`);
+if (geckoId) {
+  console.log(`Firefox add-on ID: ${geckoId}. Rebuild (npm --prefix ext run build) and load ext/dist/firefox/manifest.json again.`);
+}
