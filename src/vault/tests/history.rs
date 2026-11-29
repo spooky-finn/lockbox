@@ -629,3 +629,158 @@ fn draft_session_replaces_only_its_own_latest_local_revision() {
         persisted
     );
 }
+
+/// Every value a file still holds in records or revisions, for secret checks.
+fn file_values(path: &std::path::Path, password: &SecretString) -> Vec<String> {
+    let copy = path.with_file_name("inspected-copy.lbx");
+    std::fs::copy(path, &copy).unwrap();
+    let vault = Vault::open(&copy, password).unwrap();
+    let mut values: Vec<_> = vault
+        .entries()
+        .iter()
+        .map(|entry| entry.password.clone())
+        .collect();
+    for change in vault.record_history().unwrap() {
+        for entry in change.before.iter().chain(&change.after) {
+            values.push(entry.password.clone());
+            values.extend(entry.totp.iter().map(|totp| totp.secret.clone()));
+            values.extend(entry.attachments.iter().map(|file| file.name.clone()));
+        }
+    }
+    drop(vault);
+    std::fs::remove_file(&copy).unwrap();
+    values
+}
+
+#[test]
+fn clearing_history_and_emptying_trash_erase_old_secrets_from_the_file_and_its_backup() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("purge.lbx");
+    let backup = directory.path().join("purge.lbx.bak");
+    let password = SecretString::from("test master".to_owned());
+    let mut vault = Vault::create(
+        &path,
+        &password,
+        KdfParams {
+            memory_kib: 8192,
+            passes: 1,
+            lanes: 1,
+        },
+    )
+    .unwrap();
+    let mut rotated = entry("1", "Rotated");
+    rotated.password = "rotated-away-secret".into();
+    rotated.totp = Some(crate::records::entry::Totp {
+        secret: "OLDTOTPSECRETVALUE".into(),
+        algorithm: crate::records::entry::TotpAlgorithm::Sha1,
+        digits: 6,
+        period: 30,
+    });
+    let mut deleted = entry("2", "Deleted");
+    deleted.password = "deleted-trash-secret".into();
+    deleted
+        .add_attachment("deleted-attachment.bin".into(), vec![1, 2, 3])
+        .unwrap();
+    let mut kept = entry("3", "Kept history");
+    kept.password = "kept-old-password".into();
+    vault
+        .append_records(&[], &[rotated.clone(), deleted.clone(), kept.clone()])
+        .unwrap();
+    rotated.password = "current-password".into();
+    rotated.totp = None;
+    vault.upsert_entry(rotated.clone()).unwrap();
+    kept.password = "kept-new-password".into();
+    vault.upsert_entry(kept.clone()).unwrap();
+    vault.delete_entry(&deleted.id).unwrap();
+    let secrets = [
+        "rotated-away-secret",
+        "OLDTOTPSECRETVALUE",
+        "deleted-trash-secret",
+        "deleted-attachment.bin",
+    ];
+    for file in [&path, &backup] {
+        let values = file_values(file, &password);
+        assert!(values.iter().any(|value| value == "rotated-away-secret"));
+    }
+
+    vault.clear_record_history(&rotated.id).unwrap();
+    assert!(
+        vault
+            .record_history_for(Some(&rotated.id))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(vault.trash().unwrap(), std::slice::from_ref(&deleted));
+    vault.empty_trash().unwrap();
+    assert!(vault.trash().unwrap().is_empty());
+    assert_eq!(vault.entries(), [rotated.clone(), kept.clone()]);
+    // Other records keep their revisions.
+    assert_eq!(vault.record_history_for(Some(&kept.id)).unwrap().len(), 2);
+
+    for file in [&path, &backup] {
+        let values = file_values(file, &password);
+        for secret in secrets {
+            assert!(
+                !values.iter().any(|value| value == secret),
+                "{secret} is still in {}",
+                file.display()
+            );
+        }
+        assert!(values.iter().any(|value| value == "kept-old-password"));
+        assert!(values.iter().any(|value| value == "current-password"));
+    }
+    let directory_names: Vec<_> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|item| item.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.ends_with(".lock"))
+        .collect();
+    assert_eq!(directory_names.len(), 2, "{directory_names:?}");
+
+    // After a purge, history continues normally from the current value.
+    rotated.password = "next-password".into();
+    vault.upsert_entry(rotated.clone()).unwrap();
+    let history = vault.record_history_for(Some(&rotated.id)).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].action, "Put");
+    assert_eq!(history[0].before[0].password, "current-password");
+    drop(vault);
+    let reopened = Vault::open(&path, &password).unwrap();
+    assert_eq!(reopened.record_history().unwrap().len(), 3);
+}
+
+#[test]
+fn shared_history_and_trash_are_not_erased_by_one_member() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(Arc::new(MemoryWitness::default()));
+    let mut owner = sharing_tests::create(&store, &directory.path().join("owner.lbx"));
+    let mut writer = sharing_tests::create(&store, &directory.path().join("writer.lbx"));
+    sharing_tests::share(&mut owner, &mut writer, Role::Editor);
+    let mut record = entry("1", "Shared");
+    let deleted = entry("2", "Shared deleted");
+    owner
+        .append_records(&[], &[record.clone(), deleted.clone()])
+        .unwrap();
+    record.password = "changed shared password".into();
+    owner.upsert_entry(record.clone()).unwrap();
+    owner.delete_entry(&deleted.id).unwrap();
+    let history = canonical(&owner.record_history().unwrap()).unwrap();
+    let file = std::fs::read(directory.path().join("owner.lbx")).unwrap();
+
+    assert!(matches!(
+        owner.clear_record_history(&record.id),
+        Err(crate::vault::VaultError::SharedHistoryKept)
+    ));
+    assert!(matches!(
+        owner.empty_trash(),
+        Err(crate::vault::VaultError::SharedHistoryKept)
+    ));
+    assert_eq!(
+        canonical(&owner.record_history().unwrap()).unwrap(),
+        history
+    );
+    assert_eq!(owner.trash().unwrap(), [deleted]);
+    assert_eq!(
+        std::fs::read(directory.path().join("owner.lbx")).unwrap(),
+        file
+    );
+}

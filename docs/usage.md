@@ -176,7 +176,9 @@ ownership and extension rules.
   XChaCha20-Poly1305. Шифруется всё содержимое целиком, заголовок файла
   тоже защищён от подмены.
 - Сохранение атомарное: временный файл → fsync → переименование;
-  предыдущая версия остаётся рядом как `.lbx.bak`.
+  предыдущая версия остаётся рядом как `.lbx.bak`. После «Очистить историю»
+  или «Очистить корзину» файл сохраняется дважды, чтобы и `.lbx.bak` не хранил
+  стёртые версии.
 - Ключ и записи в Rust стираются из памяти при блокировке и закрытии окна.
   При блокировке компоненты с записями и формами удаляются из интерфейса.
   Введённые и показанные секреты также проходят через DOM, JavaScript и
@@ -225,8 +227,27 @@ new transaction metadata. This version reads the exact legacy transaction encodi
 
 Deleting moves a record to **Trash** in the sidebar. Restore preserves the record
 ID, secrets and attachments. If its folder was removed, it returns to the root.
-History and deleted values remain inside encrypted storage. There is no permanent
-purge operation. Local history begins with changes saved by this version; earlier
+History and deleted values remain inside encrypted storage until you erase them;
+nothing is erased automatically.
+
+**Erasing history (local vaults):** **Clear history** on a record's history page
+erases every saved revision of that record, including earlier passwords, TOTP secrets
+and attachments; the current record stays, and a record that is in Trash is deleted
+permanently. **Empty Trash** on the Trash page permanently deletes every record in
+Trash together with all of its revisions. Both ask for confirmation and cannot be
+undone. The vault file is then saved twice: the first save copies the previous file to
+`.lbx.bak`, the second replaces that backup with the erased version, so neither the
+file nor its `.bak` keeps the erased revisions. Other copies are not changed: Time
+Machine or other backups, cloud or synced folders, exported files, older copies you
+made, and disk blocks the file system has not reused yet. Erasing also frees space
+when a local vault has grown too large to save.
+
+**Shared vaults:** history and deleted records are part of the signed journal that
+every member's device keeps and receives, so one member cannot erase them; these
+actions are not offered there. A record's revisions in a shared vault can only be
+superseded by new changes, not removed.
+
+Local history begins with changes saved by this version; earlier
 local edits and deletions cannot be reconstructed. Shared history is limited to
 events the device can decrypt; a newly admitted device may lack older revisions.
 Concurrent shared versions stay in the existing conflict review until resolved.

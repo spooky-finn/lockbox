@@ -25,6 +25,7 @@ pub(crate) fn RecordsView() -> Element {
     let language = crate::desktop::i18n::use_language();
     let state = use_context::<Session>();
     let mut revealed = use_signal(std::collections::BTreeSet::<String>::new);
+    let mut confirm_erase = use_signal(|| false);
     let screen = state.read();
     let Screen::Unlocked(u) = &*screen else {
         return rsx! {};
@@ -41,6 +42,14 @@ pub(crate) fn RecordsView() -> Element {
         Ok(records) => records,
         Err(error) => return rsx! { p { class: "error", role: "alert", "{error}" } },
     };
+    // Erasing is a confirmed action for local files. A shared journal is
+    // kept by every member, so this device only explains that it stays.
+    let local = u.vault.sync_state().is_none();
+    let erasable = match &records {
+        Records::Trash(entries) => entries.len(),
+        Records::History(history) if u.selected.is_some() => history.len(),
+        Records::History(_) => 0,
+    };
     rsx! {
         article { class: if trash { "entry-detail" } else { "entry-detail record-history" },
             div { class: "detail-heading",
@@ -52,6 +61,13 @@ pub(crate) fn RecordsView() -> Element {
             match records {
                 Records::Trash(entries) => rsx! {
                     if entries.is_empty() { p { class: "muted", {language.text(Text::EmptyTrash)} } }
+                    if !local { p { class: "muted", {language.text(Text::SharedHistoryKept)} } }
+                    if local && erasable > 0 {
+                        button { class: "danger quiet erase-history-trigger", r#type: "button", disabled: !u.editor_is_clear(),
+                            onclick: move |_| confirm_erase.set(true),
+                            {language.text(Text::EmptyTrashAction)}
+                        }
+                    }
                     for entry in entries {
                         section { class: "history-change", key: "{entry.id}",
                             h2 { "{entry.title}" }
@@ -70,6 +86,13 @@ pub(crate) fn RecordsView() -> Element {
                         p { class: "muted",
                             {language.text(Text::HistoryHint)}
                             if u.vault.sync_state().is_none() { " " {language.text(Text::LocalHistoryHint)} }
+                        }
+                        if !local { p { class: "muted", {language.text(Text::SharedHistoryKept)} } }
+                        if local && erasable > 0 {
+                            button { class: "danger quiet erase-history-trigger", r#type: "button", disabled: !u.editor_is_clear(),
+                                onclick: move |_| confirm_erase.set(true),
+                                {language.text(Text::ClearRecordHistory)}
+                            }
                         }
                     }
                     if history.is_empty() { p { {language.text(Text::NoRecordHistory)} } }
@@ -122,7 +145,54 @@ pub(crate) fn RecordsView() -> Element {
                     }
                 },
             }
+            if confirm_erase() && local && erasable > 0 {
+                dialog { id: "erase-history-dialog", class: "entry-trash-dialog",
+                    aria_labelledby: "erase-history-prompt",
+                    onmounted: move |_| {
+                        let _ = document::eval(
+                            "document.querySelector('.erase-history-trigger')?.focus();
+                             document.getElementById('erase-history-dialog')?.showModal();",
+                        );
+                    },
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            event.stop_propagation();
+                        }
+                    },
+                    oncancel: move |event| {
+                        event.prevent_default();
+                        finish_erase(state, confirm_erase, trash, false);
+                    },
+                    p { id: "erase-history-prompt",
+                        if trash {
+                            {language.format(Text::ConfirmEmptyTrash, &[erasable.to_string()])}
+                        } else {
+                            {language.text(Text::ConfirmClearRecordHistory)}
+                        }
+                    }
+                    p { class: "muted", {language.text(Text::EraseHistoryBackupNote)} }
+                    div { class: "actions",
+                        button { r#type: "button", autofocus: true, onclick: move |_| finish_erase(state, confirm_erase, trash, false), {language.text(Text::Cancel)} }
+                        button { r#type: "button", class: "danger", disabled: !u.editor_is_clear(),
+                            onclick: move |_| finish_erase(state, confirm_erase, trash, true),
+                            {language.text(if trash { Text::EmptyTrashAction } else { Text::ClearRecordHistory })}
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+/// Closes the confirmation; only an explicit confirmation erases anything.
+fn finish_erase(state: Session, mut confirm: Signal<bool>, trash: bool, erase: bool) {
+    if !confirm() {
+        return;
+    }
+    let _ = document::eval("document.getElementById('erase-history-dialog')?.close()");
+    confirm.set(false);
+    if erase {
+        edit_unlocked(state, |u| u.erase_history(trash));
     }
 }
 

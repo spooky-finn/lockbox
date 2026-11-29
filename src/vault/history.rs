@@ -195,6 +195,34 @@ impl Vault {
         Ok(select(trash))
     }
 
+    /// Local vaults only, as an explicit user action. Erases every saved
+    /// revision of `id`; the current record stays, a deleted one leaves Trash.
+    pub fn clear_record_history(&mut self, id: &str) -> Result<()> {
+        self.purge_local_history(|change| change.id == id)
+    }
+
+    /// Local vaults only, as an explicit user action. Erases deleted records
+    /// together with all of their revisions.
+    pub fn empty_trash(&mut self) -> Result<()> {
+        let present: BTreeSet<String> = self.entries.iter().map(|entry| entry.id.clone()).collect();
+        self.purge_local_history(move |change| !present.contains(&change.id))
+    }
+
+    /// Shared revisions belong to the signed journal every member keeps, so
+    /// one device cannot erase them. A local purge writes the file twice: the
+    /// first write copies the old file to `.bak`, the second replaces that
+    /// backup with the purged file, so neither keeps the erased revisions.
+    fn purge_local_history(&mut self, remove: impl Fn(&RecordChange) -> bool) -> Result<()> {
+        if self.sync_state().is_some() {
+            return Err(VaultError::SharedHistoryKept);
+        }
+        self.ensure_not_display_snapshot()?;
+        let previous = self.history.borrow().clone();
+        self.history.borrow_mut().retain(|change| !remove(change));
+        self.commit_edit(None, move |vault| *vault.history.borrow_mut() = previous)?;
+        self.save()
+    }
+
     pub fn restore_record(&mut self, id: &str) -> Result<()> {
         let mut entry = self
             .select_trash(|trash| trash.into_values().find(|entry| entry.id == id).cloned())?
