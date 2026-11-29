@@ -303,3 +303,122 @@ fn turning_off_during_a_pending_enable_is_not_ignored() {
             .is_empty()
     );
 }
+
+fn enabled_with_finger(
+    directory: &tempfile::TempDir,
+    vault: &Vault,
+) -> (Settings, Arc<FakeBiometrics>) {
+    let mut settings = saved_settings(directory, Vec::new());
+    let fake = Arc::new(FakeBiometrics::default());
+    let mut control = TouchId::default();
+    control.set(vault, &mut settings, fake.clone(), true);
+    finish(&mut control, vault, &mut settings).unwrap();
+    (settings, fake)
+}
+
+#[test]
+fn password_unlock_never_reenables_touch_id_for_a_changed_finger_set() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = unlocked(&directory);
+    let id = workspace.vault.id();
+    let (mut settings, fake) = enabled_with_finger(&directory, &workspace.vault);
+    // Someone enrolls another finger; the next attempt deletes the envelope.
+    *fake.fingers.lock().unwrap() = Some(vec![4, 5, 6]);
+    fake.items.lock().unwrap().clear();
+    let prompts = fake.prompts.load(Ordering::SeqCst);
+
+    let (control, error) = TouchId::open(&workspace.vault, &mut settings, &*fake, true);
+
+    assert!(!fake.items.lock().unwrap().contains_key(&id));
+    assert_eq!(fake.prompts.load(Ordering::SeqCst), prompts);
+    assert!(!control.enabled);
+    assert!(error.is_some());
+    assert!(!settings.config.touch_id.contains(&id));
+    assert!(
+        !Config::load(settings.path.as_deref().unwrap())
+            .touch_id
+            .contains(&id)
+    );
+}
+
+#[test]
+fn password_unlock_with_a_changed_finger_set_removes_a_stale_envelope() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = unlocked(&directory);
+    let id = workspace.vault.id();
+    let (mut settings, fake) = enabled_with_finger(&directory, &workspace.vault);
+    *fake.fingers.lock().unwrap() = Some(vec![4, 5, 6]);
+
+    let (control, _) = TouchId::open(&workspace.vault, &mut settings, &*fake, true);
+
+    assert!(!control.enabled);
+    assert!(!fake.items.lock().unwrap().contains_key(&id));
+    // Turning it on again needs the finger, and then password unlock refreshes.
+    let mut control = control;
+    control.set(&workspace.vault, &mut settings, fake.clone(), true);
+    finish(&mut control, &workspace.vault, &mut settings).unwrap();
+    fake.items.lock().unwrap().clear();
+    let (control, error) = TouchId::open(&workspace.vault, &mut settings, &*fake, true);
+    assert_eq!(error, None);
+    assert!(control.enabled);
+    assert!(fake.items.lock().unwrap().contains_key(&id));
+}
+
+#[test]
+fn password_unlock_with_the_same_finger_set_keeps_refreshing() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = unlocked(&directory);
+    let id = workspace.vault.id();
+    let (mut settings, fake) = enabled_with_finger(&directory, &workspace.vault);
+    fake.items.lock().unwrap().clear();
+    let prompts = fake.prompts.load(Ordering::SeqCst);
+
+    let (control, error) = TouchId::open(&workspace.vault, &mut settings, &*fake, true);
+
+    assert_eq!(error, None);
+    assert!(control.enabled);
+    assert!(fake.items.lock().unwrap().contains_key(&id));
+    assert_eq!(fake.prompts.load(Ordering::SeqCst), prompts);
+    assert!(settings.config.touch_id.contains(&id));
+}
+
+#[test]
+fn preferences_from_before_the_finger_record_are_trusted_once_then_pinned() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = unlocked(&directory);
+    let id = workspace.vault.id();
+    // An older build listed the vault without recording its finger set.
+    let mut settings = saved_settings(&directory, vec![id.clone()]);
+    let fake = FakeBiometrics::default();
+
+    let (control, error) = TouchId::open(&workspace.vault, &mut settings, &fake, true);
+    assert_eq!(error, None);
+    assert!(control.enabled);
+    assert!(fake.items.lock().unwrap().contains_key(&id));
+
+    *fake.fingers.lock().unwrap() = Some(vec![4, 5, 6]);
+    fake.items.lock().unwrap().clear();
+    let (control, error) = TouchId::open(&workspace.vault, &mut settings, &fake, true);
+    assert!(error.is_some());
+    assert!(!control.enabled);
+    assert!(fake.items.lock().unwrap().is_empty());
+    assert!(!settings.config.touch_id.contains(&id));
+}
+
+#[test]
+fn fingerprint_change_notice_is_translated() {
+    use crate::settings::language::Language;
+    let notice = super::FINGERS_CHANGED;
+    assert!(
+        Language::Russian
+            .message(notice)
+            .starts_with("Touch ID выключен")
+    );
+    assert_eq!(Language::English.message(notice), notice);
+    let nested = format!("{notice}; Could not save settings");
+    assert!(
+        Language::Russian
+            .message(&nested)
+            .starts_with("Touch ID выключен")
+    );
+}

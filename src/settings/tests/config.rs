@@ -9,6 +9,7 @@ fn remembered_path_survives_a_restart() {
         last_vault: Some("/tmp/vault.lbx".into()),
         recent_vaults: vec!["/tmp/vault.lbx".into()],
         touch_id: vec!["00ff".into()],
+        touch_id_fingers: [("00ff".into(), "ab12".into())].into(),
         auto_lock_minutes: 15,
         website_icons: true,
         space_names: [("/tmp/vault.lbx".into(), "Family".into())].into(),
@@ -54,6 +55,15 @@ fn config_from_before_touch_id_still_loads() {
         config.auto_lock_minutes,
         crate::platform::autolock::DEFAULT_MINUTES
     );
+}
+
+#[test]
+fn touch_id_without_a_recorded_finger_set_keeps_the_older_layout() {
+    let config: Config = serde_json::from_slice(br#"{"touch_id":["00ff"]}"#).unwrap();
+    assert_eq!(config.touch_id, ["00ff"]);
+    assert!(config.touch_id_fingers.is_empty());
+    let saved = serde_json::to_value(&config).unwrap();
+    assert!(saved.get("touch_id_fingers").is_none());
 }
 
 #[test]

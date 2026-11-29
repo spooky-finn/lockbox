@@ -76,6 +76,18 @@ pub fn available(biometrics: &dyn Biometrics) -> bool {
     biometrics.domain_state().is_some()
 }
 
+/// Names a finger set for the preferences without keeping the raw OS value.
+pub fn finger_set(domain_state: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::new()
+        .chain_update(b"lockbox.touch-id.fingers.v1\0")
+        .chain_update(domain_state)
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Asks for the finger, then returns the saved key. A key that expired or was
 /// saved for a different finger set is deleted, so only the password opens.
 pub fn unlock(
@@ -108,12 +120,13 @@ pub fn unlock(
 }
 
 /// Turns Touch ID on: the finger is checked before the key is stored.
+/// Returns the `finger_set` the owner just confirmed.
 pub fn enable(
     biometrics: &dyn Biometrics,
     vault_id: &str,
     key: &Key,
     now: u64,
-) -> Result<(), TouchIdError> {
+) -> Result<String, TouchIdError> {
     if !available(biometrics) {
         return Err(TouchIdError::Unavailable);
     }
@@ -121,18 +134,30 @@ pub fn enable(
     let fingers = biometrics
         .authenticate(REASON)
         .map_err(TouchIdError::Failed)?;
-    save(biometrics, vault_id, key, now, fingers)
+    let confirmed = finger_set(&fingers);
+    save(biometrics, vault_id, key, now, fingers)?;
+    Ok(confirmed)
 }
 
 /// After the passphrase was typed: stores a fresh key, restarting the 7 days.
+/// No finger is asked for, so the key is stored only for the finger set the
+/// owner `confirmed` with `enable`; any other set needs `enable` again.
+/// `None` (enabled by an older build) trusts the current set and returns it.
 pub fn refresh(
     biometrics: &dyn Biometrics,
     vault_id: &str,
     key: &Key,
     now: u64,
-) -> Result<(), TouchIdError> {
+    confirmed: Option<&str>,
+) -> Result<String, TouchIdError> {
     let fingers = biometrics.domain_state().ok_or(TouchIdError::Unavailable)?;
-    save(biometrics, vault_id, key, now, fingers)
+    let current = finger_set(&fingers);
+    if confirmed.is_some_and(|confirmed| confirmed != current) {
+        biometrics.delete(vault_id);
+        return Err(TouchIdError::FingersChanged);
+    }
+    save(biometrics, vault_id, key, now, fingers)?;
+    Ok(current)
 }
 
 pub fn disable(biometrics: &dyn Biometrics, vault_id: &str) {

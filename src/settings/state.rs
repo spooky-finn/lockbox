@@ -69,6 +69,7 @@ impl Settings {
             config.vault_appearances.remove(id);
             config.vault_icons.remove(id);
             config.touch_id.retain(|known| known != id);
+            config.touch_id_fingers.remove(id);
         })
     }
 
@@ -169,9 +170,32 @@ impl Settings {
     pub fn set_touch_id(&mut self, id: &str, enabled: bool) -> Result<(), String> {
         self.update(|config| {
             config.touch_id.retain(|known| known != id);
+            config.touch_id_fingers.remove(id);
 
             if enabled {
                 config.touch_id.push(id.to_owned());
+            }
+        })
+    }
+
+    /// Turns Touch ID on for the finger set that was just confirmed.
+    pub(crate) fn enable_touch_id(&mut self, id: &str, fingers: String) -> Result<(), String> {
+        self.update(|config| {
+            config.touch_id.retain(|known| known != id);
+            config.touch_id.push(id.to_owned());
+            config.touch_id_fingers.insert(id.to_owned(), fingers);
+        })
+    }
+
+    /// Records the finger set of a vault enabled by an older build, which
+    /// did not keep one, as long as the vault still uses Touch ID.
+    pub(crate) fn pin_touch_id_fingers(&mut self, id: &str, fingers: String) -> Result<(), String> {
+        self.update(|config| {
+            if config.touch_id.iter().any(|known| known == id) {
+                config
+                    .touch_id_fingers
+                    .entry(id.to_owned())
+                    .or_insert(fingers);
             }
         })
     }

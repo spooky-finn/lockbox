@@ -37,6 +37,10 @@ pub struct Config {
     /// Vaults (by `Vault::id`) whose owner turned Touch ID on.
     #[serde(default)]
     pub touch_id: Vec<String>,
+    /// The finger set each Touch ID vault was confirmed with (see
+    /// `touchid::finger_set`). Missing for vaults enabled by older builds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub touch_id_fingers: BTreeMap<String, String>,
     /// Lock after this many minutes without input; 0 means never.
     #[serde(default = "default_auto_lock")]
     pub auto_lock_minutes: u32,
@@ -61,6 +65,7 @@ impl Default for Config {
             space_names: Default::default(),
             vault_aliases: Default::default(),
             touch_id: Vec::new(),
+            touch_id_fingers: BTreeMap::new(),
             auto_lock_minutes: default_auto_lock(),
             website_icons: false,
         }

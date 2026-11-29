@@ -15,6 +15,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+const FINGERS_CHANGED: &str = "Touch ID was turned off because the system fingerprints changed — turn it on again in settings";
+
 #[derive(Default)]
 pub(crate) struct TouchId {
     pub available: bool,
@@ -34,7 +36,7 @@ enum Phase {
 
 /// An enable in flight. Dropping it (lock, profile switch) abandons it.
 pub(crate) struct Enrolment {
-    worker: Worker<Result<(), String>>,
+    worker: Worker<Result<String, String>>,
     phase: Arc<Mutex<Phase>>,
     owner: KeyOwner,
 }
@@ -132,15 +134,32 @@ impl Drop for Enrolment {
 impl TouchId {
     pub fn open(
         vault: &Vault,
-        settings: &Settings,
+        settings: &mut Settings,
         biometrics: &dyn Biometrics,
         with_password: bool,
     ) -> (Self, Option<String>) {
         let id = vault.id();
-        let enabled = settings.config.touch_id.contains(&id);
+        let mut enabled = settings.config.touch_id.contains(&id);
         let error = if with_password && enabled {
-            match touchid::refresh(biometrics, &id, &vault.export_key(), unix_now()) {
-                Ok(()) | Err(TouchIdError::Unavailable) => None,
+            let confirmed = settings.config.touch_id_fingers.get(&id).cloned();
+            let key = vault.export_key();
+            match touchid::refresh(biometrics, &id, &key, unix_now(), confirmed.as_deref()) {
+                Ok(fingers) => {
+                    if confirmed.is_none() {
+                        // Best effort: until it is saved, the next unlock trusts again.
+                        let _ = settings.pin_touch_id_fingers(&id, fingers);
+                    }
+                    None
+                }
+                Err(TouchIdError::Unavailable) => None,
+                // A finger set the owner never confirmed: they turn it on again.
+                Err(TouchIdError::FingersChanged) => {
+                    enabled = false;
+                    Some(match settings.set_touch_id(&id, false) {
+                        Ok(()) => FINGERS_CHANGED.to_owned(),
+                        Err(error) => format!("{FINGERS_CHANGED}; {error}"),
+                    })
+                }
                 Err(error) => Some(error.to_string()),
             }
         } else {
@@ -212,9 +231,9 @@ impl TouchId {
             *phase(&enrolment.phase) = Phase::Delivered;
         }
         self.pending = None;
-        Some(result.and_then(|()| {
+        Some(result.and_then(|fingers| {
             self.enabled = true;
-            settings.set_touch_id(&vault.id(), true)
+            settings.enable_touch_id(&vault.id(), fingers)
         }))
     }
 }
