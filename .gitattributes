@@ -1,0 +1,2 @@
+# gofmt requires LF even when Git uses core.autocrlf on Windows.
+*.go text eol=lf

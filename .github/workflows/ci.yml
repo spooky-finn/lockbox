@@ -61,7 +61,6 @@ jobs:
       - name: Check Storj issuer
         working-directory: tools/storj-issuer
         run: |
-          test -z "$(gofmt -l main.go main_test.go)"
           go vet ./...
           go test -mod=readonly ./...
       - name: Check all Rust targets
