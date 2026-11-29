@@ -246,5 +246,85 @@ class ReleaseAssetTests(unittest.TestCase):
             self.invoke()
 
 
+class MacosPackagingTests(unittest.TestCase):
+    """Run the macOS packaging branch with stub tools and record codesign calls."""
+
+    target = "aarch64-apple-darwin"
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        base = Path(self.directory.name)
+        self.workspace = base / "workspace"
+        self.tools = base / "bin"
+        self.log = base / "codesign.log"
+        for name in ["lockbox", "lockbox-browser-host"]:
+            path = self.workspace / "target/release" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture")
+        for name in ["lockbox.icns", "LICENSE-simple-icons.md", "DISCLAIMER-simple-icons.md"]:
+            path = self.workspace / "assets" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture")
+        self.tools.mkdir()
+        self.stub("rustc", f'printf "host: %s\\n" "{self.target}"')
+        # go -C DIR build ... -o OUTPUT .
+        self.stub("go", 'while [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then : > "$2"; fi; shift; done')
+        self.stub("codesign", 'printf "%s\\n" "$*" >> "$CODESIGN_LOG"')
+        self.stub("plutil", ":")
+        self.stub("ditto", ":")
+
+    def stub(self, name, body):
+        path = self.tools / name
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+
+    def package(self, **extra):
+        environment = {key: value for key, value in os.environ.items() if key != "LOCKBOX_MACOS_SIGN_IDENTITY"}
+        environment.update({
+            "PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}",
+            "RELEASE_VERSION": "0.1.0",
+            "RELEASE_TARGET": self.target,
+            "RELEASE_OUTPUT_DIR": str(self.workspace / "out"),
+            "CODESIGN_LOG": str(self.log),
+            "TMPDIR": self.directory.name,
+            **extra,
+        })
+        subprocess.run(
+            ["bash", str(SCRIPTS / "package-native.sh")],
+            cwd=self.workspace,
+            env=environment,
+            check=True,
+            capture_output=True,
+        )
+        return [line.split() for line in self.log.read_text().splitlines()]
+
+    def signing_calls(self, calls):
+        return [call for call in calls if "--sign" in call]
+
+    def assert_hardened(self, calls, identity):
+        signed = self.signing_calls(calls)
+        self.assertEqual(
+            [call[-1].rsplit("/", 1)[-1] for call in signed],
+            ["lockbox-storj-issuer", "lockbox-browser-host", "Lockbox.app"],
+        )
+        for call in signed:
+            self.assertIn("--options", call)
+            self.assertIn("runtime", call[call.index("--options") + 1].split(","))
+            self.assertEqual(call[call.index("--sign") + 1], identity)
+            # No entitlements: DYLD variables and foreign libraries stay blocked.
+            self.assertNotIn("--entitlements", call)
+
+    def test_ad_hoc_signature_enables_hardened_runtime(self):
+        self.assert_hardened(self.package(), "-")
+
+    def test_configured_identity_enables_hardened_runtime(self):
+        self.assert_hardened(self.package(LOCKBOX_MACOS_SIGN_IDENTITY="Local"), "Local")
+
+    def test_bundle_is_verified_after_signing(self):
+        calls = self.package()
+        self.assertEqual(calls[-1][:3], ["--verify", "--deep", "--strict"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -49,9 +49,12 @@ with open(sys.argv[1], "wb") as output:
 PY
     plutil -lint "$app/Contents/Info.plist"
     signing_identity=${LOCKBOX_MACOS_SIGN_IDENTITY:--}
-    codesign --force --sign "$signing_identity" "$app/Contents/MacOS/lockbox-storj-issuer"
-    codesign --force --sign "$signing_identity" "$app/Contents/MacOS/lockbox-browser-host"
-    codesign --force --sign "$signing_identity" "$app"
+    # Hardened runtime makes dyld ignore DYLD_* variables and enforces library
+    # validation. No entitlements are granted: none of these binaries need JIT,
+    # DYLD variables, foreign libraries, or protected devices.
+    codesign --force --options runtime --sign "$signing_identity" "$app/Contents/MacOS/lockbox-storj-issuer"
+    codesign --force --options runtime --sign "$signing_identity" "$app/Contents/MacOS/lockbox-browser-host"
+    codesign --force --options runtime --sign "$signing_identity" "$app"
     codesign --verify --deep --strict "$app"
     ditto -c -k --sequesterRsrc --keepParent "$app" "$output/lockbox-$version-$target.zip"
     ;;
