@@ -17,7 +17,7 @@ fn scoped_s3_mailbox_chunks_round_trip_and_rejects_corruption_and_oversized_mani
     let request = Hash([8; 32]);
     let ticket = Hash([9; 32]);
     let server = std::thread::spawn(move || {
-        for _ in 0..14 {
+        for _ in 0..16 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -151,10 +151,30 @@ fn scoped_s3_mailbox_chunks_round_trip_and_rejects_corruption_and_oversized_mani
         chunks: vec![],
     })
     .unwrap();
-    objects.lock().unwrap().insert(manifest_key, oversized);
+    objects
+        .lock()
+        .unwrap()
+        .insert(manifest_key.clone(), oversized);
     assert!(matches!(
         store.get(session, Slot::Offer(request), &cancel),
         Err(TransportError::Budget)
     ));
+    // A writer of the unauthenticated slot can declare the full budget while
+    // uploading no chunks; the read stops at the first missing chunk.
+    let budget = Slot::Offer(request).budget();
+    let unbacked = canonical(&Document {
+        hash: Hash([0; 32]),
+        length: budget as u64,
+        chunks: vec![Hash([3; 32]); budget.div_ceil(CHUNK_BYTES)],
+    })
+    .unwrap();
+    assert!(unbacked.len() <= MANIFEST_BYTES);
+    objects.lock().unwrap().insert(manifest_key, unbacked);
+    assert!(
+        store
+            .get(session, Slot::Offer(request), &cancel)
+            .unwrap()
+            .is_none()
+    );
     server.join().unwrap();
 }
