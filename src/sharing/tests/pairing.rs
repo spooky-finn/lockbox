@@ -22,6 +22,10 @@ struct Memory {
     request_unavailable_once: AtomicBool,
     ticket_unavailable_once: AtomicBool,
     ticket_upload_fails_once: AtomicBool,
+    /// Stand-ins for objects another bucket writer garbled: the manifest or
+    /// its chunks fail the transport's own checks.
+    status_garbled: AtomicBool,
+    joined_garbled: AtomicBool,
 }
 
 struct Factory(Arc<Memory>);
@@ -48,6 +52,12 @@ impl Mailbox for Store {
                 .swap(false, Ordering::Relaxed)
         {
             return Ok(None);
+        }
+        if slot == Slot::Status && self.0.status_garbled.load(Ordering::Relaxed) {
+            return Err(TransportError::InvalidResponse);
+        }
+        if matches!(slot, Slot::Joined(_)) && self.0.joined_garbled.load(Ordering::Relaxed) {
+            return Err(TransportError::Budget);
         }
         if matches!(slot, Slot::Request(_))
             && self
@@ -395,4 +405,156 @@ fn returned_confirmation_waits_for_its_own_request_in_the_background_mailbox() {
             .iter()
             .any(|(c, r)| c.body.device == guest_device && *r == Role::Editor)
     );
+}
+
+/// Runs one pairing round to completion and returns the errors it reported.
+fn round(pairing: &mut Pairing, vault: &mut Vault, sync: &mut SpaceSync) -> Vec<String> {
+    let mut errors = Vec::new();
+    pairing.wake();
+    errors.extend(pairing.tick(vault, sync, false, 1));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pairing.worker.is_some() {
+        assert!(Instant::now() < deadline, "pairing worker did not finish");
+        errors.extend(pairing.tick(vault, sync, false, 1));
+        std::thread::yield_now();
+    }
+    errors
+}
+
+#[test]
+fn garbled_probe_slots_are_skipped_without_stopping_deliveries_or_other_slots() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut owner = profile(&directory, "Owner");
+    let mut guest = profile(&directory, "Guest");
+    let session = owner.create_link(0, 1).unwrap();
+    let ticket = owner.issued_links().next().unwrap().ticket.clone();
+    let memory = Arc::new(Memory::default());
+    // The joiner probes Status first in every round and the owner probes
+    // Joined in every round after approval. Junk there must read as absent.
+    memory.status_garbled.store(true, Ordering::Relaxed);
+    memory.joined_garbled.store(true, Ordering::Relaxed);
+    let factory: Arc<dyn MailboxFactory> = Arc::new(Factory(memory.clone()));
+    let mut controller = Pairing::new(Some(factory.clone()));
+    let mut recipient = Pairing::new(Some(factory));
+    let mut owner_sync = SpaceSync::default();
+    let mut guest_sync = SpaceSync::default();
+    cycle(&mut controller, &mut owner, &mut owner_sync);
+    let link = owner.export_link(session, false).unwrap();
+    guest
+        .request_link(&link, &ticket.verification_code().unwrap().to_string(), 1)
+        .unwrap();
+    for _ in 0..16 {
+        cycle(&mut recipient, &mut guest, &mut guest_sync);
+        cycle(&mut controller, &mut owner, &mut owner_sync);
+        let pending = owner
+            .issued_links()
+            .next()
+            .filter(|link| link.approval.is_none())
+            .and_then(|link| link.requests.keys().next().copied());
+        if let Some(request) = pending {
+            owner
+                .approve_link_request(session, request, Role::Reader, true, 1)
+                .unwrap();
+        }
+        if guest
+            .joining_link()
+            .is_some_and(|link| link.offer.is_some() && !link.consented)
+        {
+            guest.consent_link(session, 1).unwrap();
+        }
+    }
+    assert!(guest.joining_link().unwrap().joined);
+    assert_eq!(owner.space_members().unwrap().len(), 2);
+    // The acknowledgement is still unreadable, so the link stays open.
+    assert!(owner.issued_links().next().unwrap().closed.is_none());
+
+    // Once the slot holds a readable object again, the next round uses it.
+    memory.joined_garbled.store(false, Ordering::Relaxed);
+    cycle(&mut controller, &mut owner, &mut owner_sync);
+    assert!(owner.issued_links().next().unwrap().closed.is_some());
+}
+
+#[test]
+fn unreadable_consent_or_receipt_leaves_the_space_sync_running() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut owner = profile(&directory, "Owner");
+    let mut guest = profile(&directory, "Guest");
+    let session = owner.create_link(0, 1).unwrap();
+    let ticket = owner.issued_links().next().unwrap().ticket.clone();
+    let memory = Arc::new(Memory::default());
+    let factory: Arc<dyn MailboxFactory> = Arc::new(Factory(memory.clone()));
+    let mut controller = Pairing::new(Some(factory.clone()));
+    let mut recipient = Pairing::new(Some(factory));
+    let mut owner_sync = SpaceSync::default();
+    let mut guest_sync = SpaceSync::default();
+    cycle(&mut controller, &mut owner, &mut owner_sync);
+    let link = owner.export_link(session, false).unwrap();
+    guest
+        .request_link(&link, &ticket.verification_code().unwrap().to_string(), 1)
+        .unwrap();
+    let mut request = None;
+    for _ in 0..8 {
+        cycle(&mut recipient, &mut guest, &mut guest_sync);
+        cycle(&mut controller, &mut owner, &mut owner_sync);
+        request = owner
+            .issued_links()
+            .next()
+            .and_then(|link| link.requests.keys().next().copied());
+        if request.is_some() {
+            break;
+        }
+    }
+    let request = request.unwrap();
+    owner
+        .approve_link_request(session, request, Role::Reader, true, 1)
+        .unwrap();
+    let junk = b"not a pairing envelope".to_vec();
+
+    // A junk consent is not a membership change and must not drop the
+    // owner's in-flight space sync.
+    memory
+        .messages
+        .lock()
+        .unwrap()
+        .insert((session, Slot::Consent(request)), junk.clone());
+    owner_sync.test_hold_worker();
+    round(&mut controller, &mut owner, &mut owner_sync);
+    assert!(owner_sync.test_has_worker());
+    memory
+        .messages
+        .lock()
+        .unwrap()
+        .remove(&(session, Slot::Consent(request)));
+
+    for _ in 0..8 {
+        cycle(&mut controller, &mut owner, &mut owner_sync);
+        cycle(&mut recipient, &mut guest, &mut guest_sync);
+        if guest.joining_link().unwrap().offer.is_some() {
+            break;
+        }
+    }
+    guest.consent_link(session, 1).unwrap();
+    cycle(&mut recipient, &mut guest, &mut guest_sync);
+
+    // The same for a junk receipt on the joiner's side.
+    memory
+        .messages
+        .lock()
+        .unwrap()
+        .insert((session, Slot::Receipt(request)), junk);
+    guest_sync.test_hold_worker();
+    round(&mut recipient, &mut guest, &mut guest_sync);
+    assert!(guest_sync.test_has_worker());
+    assert!(!guest.joining_link().unwrap().joined);
+
+    // The real admission still suspends both workers before the roster changes.
+    owner_sync.test_hold_worker();
+    cycle(&mut controller, &mut owner, &mut owner_sync);
+    assert!(!owner_sync.test_has_worker());
+    assert_eq!(owner.space_members().unwrap().len(), 2);
+    // The next round uploads the receipt over the junk object.
+    cycle(&mut controller, &mut owner, &mut owner_sync);
+    cycle(&mut recipient, &mut guest, &mut guest_sync);
+    assert!(!guest_sync.test_has_worker());
+    assert!(guest.joining_link().unwrap().joined);
 }
