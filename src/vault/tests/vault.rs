@@ -170,7 +170,7 @@ fn saved_bytes_match_the_plain_serde_json_encoding() {
     let plaintext = Zeroizing::new(
         serde_json::to_vec(&ContentsRef {
             entries: &contents.entries,
-            history: [&contents.history, &[]],
+            history: [&contents.history, &[], &[]],
             folders: &contents.folders,
             local_icon: contents.local_icon.as_ref(),
             profile: contents.profile.as_ref(),

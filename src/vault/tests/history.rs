@@ -7,7 +7,10 @@ use crate::{
     vault::{KdfParams, ProfileStore, Vault, sharing_tests, witness::MemoryWitness},
 };
 use secrecy::SecretString;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 fn entry(id: &str, title: &str) -> Entry {
     let mut entry = Entry::new();
@@ -349,15 +352,17 @@ fn history_chunks_serialize_as_the_same_flat_json_array() {
         expected.extend(serde_json::to_vec(history).unwrap());
         expected.push(b'}');
         for split in 0..=history.len() {
-            let contents = ContentsRef {
-                entries: &[],
-                history: [&history[..split], &history[split..]],
-                folders: &[],
-                local_icon: None,
-                profile: None,
-                generation: None,
-            };
-            assert_eq!(serde_json::to_vec(&contents).unwrap(), expected);
+            for end in split..=history.len() {
+                let contents = ContentsRef {
+                    entries: &[],
+                    history: [&history[..split], &history[split..end], &history[end..]],
+                    folders: &[],
+                    local_icon: None,
+                    profile: None,
+                    generation: None,
+                };
+                assert_eq!(serde_json::to_vec(&contents).unwrap(), expected);
+            }
         }
     }
 }
@@ -535,4 +540,92 @@ impl Vault {
         }
         revisions
     }
+}
+
+#[test]
+fn draft_session_replaces_only_its_own_latest_local_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("session.lbx");
+    let password = SecretString::from("test master".to_owned());
+    let mut vault = Vault::create(
+        &path,
+        &password,
+        KdfParams {
+            memory_kib: 8192,
+            passes: 1,
+            lanes: 1,
+        },
+    )
+    .unwrap();
+    let mut value = entry("4", "Session record");
+    vault.append_records(&[], &[value.clone()]).unwrap();
+    let history = |vault: &Vault| vault.record_history().unwrap();
+
+    value.password = "first fictional draft".into();
+    vault
+        .upsert_draft_entry(value.clone(), "session-a")
+        .unwrap();
+    value.password = "second fictional draft".into();
+    vault
+        .upsert_draft_entry(value.clone(), "session-a")
+        .unwrap();
+    let saved = history(&vault);
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[1].revision, "session-a");
+    assert_eq!(saved[1].action, "Put");
+    assert_eq!(saved[1].before[0].password, "fictional password");
+    assert_eq!(
+        saved[1].after.as_ref().unwrap().password,
+        "second fictional draft"
+    );
+
+    // A write from outside the session is never folded into it.
+    value.title = "Changed elsewhere".into();
+    vault.upsert_entry(value.clone()).unwrap();
+    value.password = "third fictional draft".into();
+    vault
+        .upsert_draft_entry(value.clone(), "session-a")
+        .unwrap();
+    let saved = history(&vault);
+    assert_eq!(saved.len(), 4);
+    assert_eq!(
+        saved[1].after.as_ref().unwrap().password,
+        "second fictional draft"
+    );
+    assert_eq!(saved[2].after.as_ref().unwrap().title, "Changed elsewhere");
+    assert_ne!(saved[3].revision, "session-a");
+    let revisions: BTreeSet<_> = saved
+        .iter()
+        .map(|change| change.revision.as_str())
+        .collect();
+    assert_eq!(revisions.len(), saved.len());
+
+    // A new session that returns to the saved value leaves no revision.
+    value.password = "pasted fictional secret".into();
+    vault
+        .upsert_draft_entry(value.clone(), "session-b")
+        .unwrap();
+    assert_eq!(history(&vault).len(), 5);
+    value.password = "third fictional draft".into();
+    vault
+        .upsert_draft_entry(value.clone(), "session-b")
+        .unwrap();
+    let saved = history(&vault);
+    assert_eq!(saved.len(), 4);
+    assert!(saved.iter().all(|change| {
+        change
+            .before
+            .iter()
+            .chain(&change.after)
+            .all(|entry| entry.password != "pasted fictional secret")
+    }));
+    assert_eq!(vault.entries()[0].password, "third fictional draft");
+
+    let persisted = canonical(&saved).unwrap();
+    drop(vault);
+    let reopened = Vault::open(&path, &password).unwrap();
+    assert_eq!(
+        canonical(&reopened.record_history().unwrap()).unwrap(),
+        persisted
+    );
 }

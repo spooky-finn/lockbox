@@ -45,6 +45,8 @@ pub(crate) struct Draft {
     /// URL the opt-in website icon follows. It is updated only when the URL
     /// field loses focus, so typed prefixes never reach the network.
     website_icon_url: Zeroizing<String>,
+    /// Local history keeps one revision per editing session, named by this.
+    history_session: String,
 }
 
 impl Draft {
@@ -67,6 +69,10 @@ impl Draft {
         &self.website_icon_url
     }
 
+    pub(crate) fn history_session(&self) -> &str {
+        &self.history_session
+    }
+
     pub(crate) fn new(entry: Entry, is_new: bool) -> Self {
         Self {
             website_icon_url: Zeroizing::new(entry.url.clone()),
@@ -82,6 +88,7 @@ impl Draft {
             icon_picker_open: false,
             icon_query: String::new(),
             edited: false,
+            history_session: crate::records::id::new(),
         }
     }
 
