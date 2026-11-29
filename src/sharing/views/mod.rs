@@ -488,7 +488,9 @@ fn Invitations(blocked: bool) -> Element {
                         if matches!(invitation.status, InvitationStatus::Admitting | InvitationStatus::Admitted) {
                             button { disabled: blocked, onclick: move |_| act(Action::Refresh(invitation.id)), {language.text(Text::SharingRefresh)} }
                         }
-                        if matches!(invitation.status, InvitationStatus::Admitted | InvitationStatus::Cancelled | InvitationStatus::Expired) {
+                        if matches!(invitation.status, InvitationStatus::Admitted | InvitationStatus::Cancelled | InvitationStatus::Expired)
+                            && !u.vault.invitation_held_by_open_link(invitation.id)
+                        {
                             button { class: "quiet", disabled: blocked, onclick: move |_| act(Action::Forget(invitation.id)), {language.text(Text::SharingForget)} }
                         }
                     }

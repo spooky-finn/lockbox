@@ -457,6 +457,112 @@ fn cancelling_a_delivered_link_invitation_closes_the_link_instead_of_failing_eve
 }
 
 #[test]
+fn an_invitation_cannot_be_forgotten_while_its_link_is_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(Arc::new(MemoryWitness::default()));
+    let mut messages = Messages::new();
+    let (mut owner, mut guest, session, invitation) =
+        approved_link(&store, directory.path(), &mut messages);
+    pump(&mut owner, &mut guest, &mut messages, 1);
+    guest.consent_link(session, 1).unwrap();
+    round(&mut guest, &mut messages, 2);
+    round(&mut owner, &mut messages, 2);
+    assert_eq!(
+        owner.invitation_status(invitation, 2).unwrap(),
+        InvitationStatus::Admitted
+    );
+    assert!(owner.invitation_held_by_open_link(invitation));
+    assert!(owner.forget_invitation(invitation, 2).is_err());
+    assert_eq!(
+        owner.invitation_status(invitation, 2).unwrap(),
+        InvitationStatus::Admitted
+    );
+    // Once the joiner acknowledges, the link closes and the record may be released.
+    pump(&mut owner, &mut guest, &mut messages, 3);
+    assert_eq!(closed_reason(&owner, session), Some(ClosedReason::Used));
+    assert!(!owner.invitation_held_by_open_link(invitation));
+    owner.forget_invitation(invitation, 3).unwrap();
+}
+
+/// Like `round`, but tolerates slots the vault refuses to read, as the
+/// scheduler does: a refused slot is reported and the next tick retries.
+fn lenient_round(vault: &mut Vault, messages: &mut Messages, now: u64) {
+    for plan in vault.pairing_plans(now).unwrap() {
+        let session = plan.ticket.body.id;
+        let space = plan.ticket.body.space_name;
+        let mut published = Vec::new();
+        for outgoing in plan.outgoing {
+            messages.insert(
+                (space.clone(), outgoing.slot.address(session), outgoing.slot),
+                outgoing.bytes.0,
+            );
+            published.push(outgoing.slot);
+        }
+        vault.acknowledge_pairing(session, &published).unwrap();
+        for slot in plan.probes {
+            if let Some(bytes) = messages.get(&(space.clone(), session, slot)) {
+                let _ = vault.receive_pairing(session, slot, bytes, now);
+            }
+        }
+    }
+}
+
+fn joined(guest: &Vault, session: Hash) -> (bool, Option<ClosedReason>) {
+    let link = &guest.profile.as_ref().unwrap().pairing.joining[&session];
+    (link.joined, link.closed)
+}
+
+/// Profiles from older builds may already hold a link whose admitted offer was
+/// forgotten. Expiry must neither stop pairing for every other link nor tell
+/// the offline joiner the link expired before it reads its receipt.
+#[test]
+fn a_forgotten_admitted_link_invitation_neither_wedges_pairing_nor_strands_the_joiner() {
+    for receipt_published in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ProfileStore::new(Arc::new(MemoryWitness::default()));
+        let mut messages = Messages::new();
+        let (mut owner, mut guest, session, invitation) =
+            approved_link(&store, directory.path(), &mut messages);
+        pump(&mut owner, &mut guest, &mut messages, 1);
+        guest.consent_link(session, 1).unwrap();
+        round(&mut guest, &mut messages, 2);
+        round(&mut owner, &mut messages, 2);
+        if receipt_published {
+            round(&mut owner, &mut messages, 3);
+        }
+        assert_eq!(owner.space_members().unwrap().len(), 2);
+        owner
+            .profile
+            .as_mut()
+            .unwrap()
+            .sharing
+            .issued
+            .remove(&invitation);
+        let other = owner.create_link(3, 7).unwrap();
+
+        owner.advance_pairing(86401).unwrap();
+        assert_eq!(closed_reason(&owner, session), None);
+        assert_eq!(closed_reason(&owner, other), None);
+        lenient_round(&mut owner, &mut messages, 86401);
+        round(&mut guest, &mut messages, 86402);
+        assert_eq!(
+            joined(&guest, session),
+            (true, None),
+            "receipt published: {receipt_published}"
+        );
+
+        // The admin can still end the stuck link by hand, and other links keep working.
+        owner.cancel_link(session).unwrap();
+        assert_eq!(
+            closed_reason(&owner, session),
+            Some(ClosedReason::Cancelled)
+        );
+        owner.cancel_link(other).unwrap();
+        assert_eq!(closed_reason(&owner, other), Some(ClosedReason::Cancelled));
+    }
+}
+
+#[test]
 fn malformed_links_storage_substitution_and_unsigned_metadata_never_create_requests() {
     let directory = tempfile::tempdir().unwrap();
     let store = ProfileStore::new(Arc::new(MemoryWitness::default()));

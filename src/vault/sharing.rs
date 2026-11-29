@@ -244,7 +244,7 @@ impl Vault {
     pub fn forget_invitation(&mut self, id: Hash, now: u64) -> Result<()> {
         self.ensure_profile_writable()?;
         self.ensure_sync_projection()?;
-        let profile = self.profile.as_mut().ok_or(Error::UnauthorizedDevice)?;
+        let profile = self.profile.as_ref().ok_or(Error::UnauthorizedDevice)?;
         let record = profile
             .sharing
             .issued
@@ -256,6 +256,10 @@ impl Vault {
         ) {
             return Err(Error::PendingIntent.into());
         }
+        if self.invitation_held_by_open_link(id) {
+            return Err(Error::PendingIntent.into());
+        }
+        let profile = self.profile.as_mut().ok_or(Error::UnauthorizedDevice)?;
         profile.sharing.issued.remove(&id);
         self.save_inner(false)
     }
