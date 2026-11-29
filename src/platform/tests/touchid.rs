@@ -113,6 +113,38 @@ fn after_seven_days_the_password_is_required() {
 }
 
 #[test]
+fn setting_the_clock_back_does_not_stretch_the_seven_days() {
+    let fake = FakeBiometrics::default();
+    enable(&fake, "vault", &KEY, 10 * DAY).unwrap();
+    // A small correction just after saving still unlocks.
+    assert!(unlock(&fake, "vault", 10 * DAY - 60).is_ok());
+    assert_eq!(
+        unlock(&fake, "vault", 4 * DAY).unwrap_err(),
+        TouchIdError::Expired
+    );
+    assert!(fake.items.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_expired_key_is_deleted_without_asking_for_a_finger() {
+    let fake = enabled();
+    assert!(!retire_expired(&fake, "vault", None, 30 * DAY));
+    assert!(!retire_expired(&fake, "vault", Some(0), 6 * DAY));
+    assert!(fake.items.lock().unwrap().contains_key("vault"));
+
+    assert!(retire_expired(&fake, "vault", Some(0), 7 * DAY));
+    assert!(fake.items.lock().unwrap().is_empty());
+    assert_eq!(fake.prompts.load(Ordering::SeqCst), 1, "only the enable");
+
+    let fake = enabled();
+    assert!(
+        retire_expired(&fake, "vault", Some(10 * DAY), 0),
+        "clock set back"
+    );
+    assert!(fake.items.lock().unwrap().is_empty());
+}
+
+#[test]
 fn typing_the_password_restarts_the_seven_days() {
     let fake = enabled();
     let confirmed = finger_set(&[1, 2, 3]);

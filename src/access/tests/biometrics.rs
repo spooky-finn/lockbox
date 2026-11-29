@@ -422,3 +422,53 @@ fn fingerprint_change_notice_is_translated() {
             .starts_with("Touch ID выключен")
     );
 }
+
+#[test]
+fn enabling_and_password_unlock_record_when_the_key_was_saved() {
+    use crate::desktop::time::unix_now;
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = unlocked(&directory);
+    let id = workspace.vault.id();
+    let before = unix_now();
+    let (mut settings, fake) = enabled_with_finger(&directory, &workspace.vault);
+    let path = settings.path.clone().unwrap();
+    let enabled_at = Config::load(&path).touch_id_saved_at[&id];
+    assert!((before..=unix_now()).contains(&enabled_at));
+
+    settings
+        .update(|config| {
+            config.touch_id_saved_at.insert(id.clone(), 0);
+        })
+        .unwrap();
+    let before = unix_now();
+    let (_, error) = TouchId::open(&workspace.vault, &mut settings, &*fake, true);
+    assert_eq!(error, None);
+    let refreshed = Config::load(&path).touch_id_saved_at[&id];
+    assert!((before..=unix_now()).contains(&refreshed));
+
+    let mut control = TouchId::default();
+    control.set(&workspace.vault, &mut settings, fake.clone(), false);
+    assert!(Config::load(&path).touch_id_saved_at.is_empty());
+}
+
+#[test]
+fn startup_deletes_only_keys_whose_recorded_time_expired() {
+    use crate::platform::touchid::PASSWORD_EVERY_SECS;
+    let fake = FakeBiometrics::default();
+    for id in ["expired", "fresh", "older-build"] {
+        fake.store(id, b"envelope").unwrap();
+    }
+    let config = Config {
+        touch_id: vec!["expired".into(), "fresh".into(), "older-build".into()],
+        touch_id_saved_at: [("expired".into(), 0), ("fresh".into(), 100)].into(),
+        ..Config::default()
+    };
+
+    super::retire_expired(&config, &fake, PASSWORD_EVERY_SECS);
+
+    let items = fake.items.lock().unwrap();
+    assert!(!items.contains_key("expired"));
+    assert!(items.contains_key("fresh"));
+    assert!(items.contains_key("older-build"));
+    assert_eq!(fake.prompts.load(Ordering::SeqCst), 0);
+}

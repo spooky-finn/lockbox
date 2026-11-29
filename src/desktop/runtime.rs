@@ -21,8 +21,12 @@ use std::{
 
 pub(crate) fn use_runtime() -> Session {
     let settings = use_signal(Settings::load);
-    let hardware =
-        use_hook(|| BiometricProvider(touchid::system(&settings.peek().config.touch_id)));
+    let hardware = use_hook(|| {
+        let config = &settings.peek().config;
+        let biometrics = touchid::system(&config.touch_id);
+        crate::access::biometrics::retire_expired(config, &*biometrics, unix_now());
+        BiometricProvider(biometrics)
+    });
     let native = use_hook(|| {
         Rc::new(RefCell::new(Security::new(
             settings.peek().config.auto_lock_minutes,

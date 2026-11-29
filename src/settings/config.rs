@@ -41,6 +41,11 @@ pub struct Config {
     /// `touchid::finger_set`). Missing for vaults enabled by older builds.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub touch_id_fingers: BTreeMap<String, String>,
+    /// When the passphrase last saved each vault's Touch ID key (Unix
+    /// seconds), so an expired key can be deleted without a finger prompt.
+    /// Missing for keys saved by older builds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub touch_id_saved_at: BTreeMap<String, u64>,
     /// Lock after this many minutes without input; 0 means never.
     #[serde(default = "default_auto_lock")]
     pub auto_lock_minutes: u32,
@@ -66,6 +71,7 @@ impl Default for Config {
             vault_aliases: Default::default(),
             touch_id: Vec::new(),
             touch_id_fingers: BTreeMap::new(),
+            touch_id_saved_at: BTreeMap::new(),
             auto_lock_minutes: default_auto_lock(),
             website_icons: false,
         }

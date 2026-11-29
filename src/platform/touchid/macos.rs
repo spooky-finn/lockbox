@@ -30,6 +30,14 @@ fn current_domain_state(context: &LAContext) -> Option<Vec<u8>> {
     unsafe { context.evaluatedPolicyDomainState() }.map(|data| data.to_vec())
 }
 
+/// A context that never accepts an earlier unlock of the Mac in place of a
+/// fresh fingerprint (0 is the documented default; it is set so it stays).
+fn fresh_context() -> objc2::rc::Retained<LAContext> {
+    let context = unsafe { LAContext::new() };
+    unsafe { context.setTouchIDAuthenticationAllowableReuseDuration(0.0) };
+    context
+}
+
 fn describe(error: &NSError) -> String {
     // LAError codes: userCancel, systemCancel, appCancel, biometryLockout.
     match error.code() {
@@ -51,7 +59,7 @@ impl Biometrics for MacBiometrics {
     }
 
     fn authenticate(&self, reason: &str) -> Result<Vec<u8>, String> {
-        let context = unsafe { LAContext::new() };
+        let context = fresh_context();
         let (sender, receiver) = mpsc::channel();
         let reply = RcBlock::new(move |ok: Bool, error: *mut NSError| {
             let result = if ok.as_bool() {
@@ -86,7 +94,7 @@ impl Biometrics for MacBiometrics {
         };
         // Keychain returns only ciphertext. The enclave itself must authorize
         // decryption with a fresh context, independent of evaluatePolicy.
-        let context = unsafe { LAContext::new() };
+        let context = fresh_context();
         unsafe { context.setLocalizedReason(&NSString::from_str(reason)) };
         secure_enclave::open(&envelope, account, &context)
             .map(Some)
@@ -207,6 +215,15 @@ mod tests {
         assert!(options.query.iter().any(|(key, value)| {
             key == &sync && value == &CFBoolean::false_value().into_CFType()
         }));
+    }
+
+    #[test]
+    fn finger_prompts_never_reuse_an_earlier_unlock() {
+        let context = fresh_context();
+        assert_eq!(
+            unsafe { context.touchIDAuthenticationAllowableReuseDuration() },
+            0.0
+        );
     }
 
     #[test]

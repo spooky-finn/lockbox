@@ -29,6 +29,40 @@ fn touch_id_is_offered_only_where_it_was_turned_on() {
 }
 
 #[test]
+fn expired_touch_id_key_is_deleted_before_any_prompt() {
+    use crate::{desktop::time::unix_now, platform::touchid::Biometrics};
+    let dir = tempfile::tempdir().unwrap();
+    let unlocked = unlocked(&dir);
+    let path = unlocked.vault.path().to_path_buf();
+    let id = unlocked.vault.id();
+    let fake = FakeBiometrics::default();
+    fake.store(&id, b"envelope").unwrap();
+    let mut config = Config {
+        touch_id: vec![id.clone()],
+        ..Config::default()
+    };
+
+    config.touch_id_saved_at.insert(id.clone(), unix_now());
+    let locked = Locked::new(Some(path.clone())).offer_touch_id(&config, &fake, true);
+    assert_eq!(locked.touch_id, Some(id.clone()));
+    assert!(fake.items.lock().unwrap().contains_key(&id));
+
+    config.touch_id_saved_at.insert(id.clone(), 0);
+    let locked = Locked::new(Some(path)).offer_touch_id(&config, &fake, true);
+    assert!(locked.touch_id.is_none());
+    assert!(!locked.auto_touch_id);
+    assert!(fake.items.lock().unwrap().is_empty());
+    assert_eq!(fake.prompts.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let notice = locked.notice.unwrap();
+    assert!(notice.starts_with("7 days have passed"));
+    assert!(
+        crate::settings::language::Language::Russian
+            .message(&notice)
+            .starts_with("прошло 7 дней")
+    );
+}
+
+#[test]
 fn remembered_file_that_disappeared_is_reported() {
     let locked = Locked::new(Some("/nonexistent/vault.lbx".into()));
     assert!(locked.error.unwrap().contains("File not found"));
