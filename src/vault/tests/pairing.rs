@@ -1215,3 +1215,183 @@ fn additional_device_needs_a_chat_ticket_matching_its_existing_member_role() {
         }
     }
 }
+
+fn request_on_new_link(
+    owner: &mut Vault,
+    certificate: crate::sync::protocol::Signed<crate::sync::protocol::Certificate>,
+    device: &crate::sync::protocol::DeviceSecret,
+) -> (Hash, Hash) {
+    let session = owner.create_link(0, 1).unwrap();
+    let ticket = ticket(owner, session);
+    let contact = Contact::create(&ticket, "Device", certificate, device).unwrap();
+    let request = contact.hash().unwrap();
+    let frame = Envelope::seal(
+        &ticket,
+        request,
+        Kind::Request,
+        &ticket.body.controller.body,
+        &contact,
+    )
+    .unwrap();
+    owner
+        .receive_pairing(session, Slot::Request(request), &frame.bytes().unwrap(), 1)
+        .unwrap();
+    (session, request)
+}
+
+fn approved_invitation(owner: &Vault, session: Hash) -> Hash {
+    owner
+        .issued_links()
+        .find(|link| link.ticket.body.id == session)
+        .unwrap()
+        .approval
+        .as_ref()
+        .unwrap()
+        .invitation
+        .unwrap()
+}
+
+#[test]
+fn removing_a_users_last_device_withdraws_only_that_users_pending_offers() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(Arc::new(MemoryWitness::default()));
+    let mut owner = profile(&store, &directory.path().join("owner.lbx"), "Owner");
+    let mut member = profile(&store, &directory.path().join("member.lbx"), "Member");
+    let other = profile(&store, &directory.path().join("other.lbx"), "Other");
+    crate::vault::sharing_tests::admit(&mut owner, &mut member, Role::Editor);
+    let removed = member.device_certificate().unwrap();
+    // A second, never admitted device of the same user asks through a link.
+    let root = member
+        .profile
+        .as_ref()
+        .unwrap()
+        .unlock_root(&SecretString::from("test recovery".to_owned()))
+        .unwrap();
+    let (laptop, laptop_certificate) =
+        crate::sync::protocol::DeviceSecret::generate(&root).unwrap();
+    let (own_session, own_request) =
+        request_on_new_link(&mut owner, laptop_certificate.clone(), &laptop);
+    owner
+        .approve_link_request(own_session, own_request, Role::Editor, true, 1)
+        .unwrap();
+    let own_link_offer = approved_invitation(&owner, own_session);
+    let own_file_offer = owner
+        .issue_invitation(laptop_certificate.clone(), Role::Editor, Some(500))
+        .unwrap()
+        .id();
+    // Another party's outstanding approval and offer must stay untouched.
+    let other_certificate = other.device_certificate().unwrap();
+    let (other_session, other_request) = request_on_new_link(
+        &mut owner,
+        other_certificate.clone(),
+        &other.profile.as_ref().unwrap().sync_secret(),
+    );
+    owner
+        .approve_link_request(other_session, other_request, Role::Reader, true, 1)
+        .unwrap();
+    let other_link_offer = approved_invitation(&owner, other_session);
+    let other_file_offer = owner
+        .issue_invitation(other_certificate, Role::Reader, Some(500))
+        .unwrap()
+        .id();
+    let offer = owner.profile.as_ref().unwrap().sharing.issued[&own_link_offer]
+        .invitation
+        .clone();
+    let consent = Machine::accept_invitation(
+        &offer,
+        &owner.space_descriptor().unwrap(),
+        &laptop,
+        &laptop_certificate,
+    )
+    .unwrap();
+
+    assert!(owner.remove_space_device(removed.body.device).unwrap());
+
+    assert!(
+        owner
+            .space_members()
+            .unwrap()
+            .iter()
+            .all(|(c, _)| c.body.user != removed.body.user)
+    );
+    for id in [own_link_offer, own_file_offer] {
+        assert_eq!(
+            owner.invitation_status(id, 2).unwrap(),
+            InvitationStatus::Cancelled
+        );
+    }
+    assert_eq!(
+        closed_reason(&owner, own_session),
+        Some(ClosedReason::Cancelled)
+    );
+    assert!(matches!(
+        owner.admit_invitation(consent, 2),
+        Err(VaultError::Sync(Error::InvitationCancelled))
+    ));
+    owner.advance_pairing(2).unwrap();
+    for id in [other_link_offer, other_file_offer] {
+        assert_eq!(
+            owner.invitation_status(id, 2).unwrap(),
+            InvitationStatus::Pending
+        );
+    }
+    assert_eq!(closed_reason(&owner, other_session), None);
+    assert!(
+        owner
+            .issued_links()
+            .find(|link| link.ticket.body.id == other_session)
+            .unwrap()
+            .approval
+            .is_some()
+    );
+}
+
+#[test]
+fn removing_one_of_several_member_devices_keeps_that_users_pending_offers() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(Arc::new(MemoryWitness::default()));
+    let mut owner = profile(&store, &directory.path().join("owner.lbx"), "Owner");
+    let mut member = profile(&store, &directory.path().join("member.lbx"), "Member");
+    crate::vault::sharing_tests::admit(&mut owner, &mut member, Role::Editor);
+    let removed = member.device_certificate().unwrap();
+    let root = member
+        .profile
+        .as_ref()
+        .unwrap()
+        .unlock_root(&SecretString::from("test recovery".to_owned()))
+        .unwrap();
+    let descriptor = owner.space_descriptor().unwrap();
+    let (phone, phone_certificate) = crate::sync::protocol::DeviceSecret::generate(&root).unwrap();
+    let offer = owner
+        .issue_invitation(phone_certificate.clone(), Role::Editor, None)
+        .unwrap();
+    let consent =
+        Machine::accept_invitation(&offer, &descriptor, &phone, &phone_certificate).unwrap();
+    owner.admit_invitation(consent, 1).unwrap();
+    let (laptop, laptop_certificate) =
+        crate::sync::protocol::DeviceSecret::generate(&root).unwrap();
+    let (session, request) = request_on_new_link(&mut owner, laptop_certificate, &laptop);
+    owner
+        .approve_link_request(session, request, Role::Editor, true, 1)
+        .unwrap();
+    let pending = approved_invitation(&owner, session);
+
+    assert!(!owner.remove_space_device(removed.body.device).unwrap());
+
+    assert!(
+        owner
+            .space_members()
+            .unwrap()
+            .iter()
+            .all(|(c, _)| c.body.device != removed.body.device)
+    );
+    assert_eq!(
+        owner.invitation_status(offer.id(), 2).unwrap(),
+        InvitationStatus::Admitted
+    );
+    assert_eq!(
+        owner.invitation_status(pending, 2).unwrap(),
+        InvitationStatus::Pending
+    );
+    assert_eq!(closed_reason(&owner, session), None);
+}

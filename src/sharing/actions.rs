@@ -549,18 +549,16 @@ impl Unlocked {
                 if self.vault.space_controller().map_err(|e| e.to_string())? == device {
                     return Err("The controlling device cannot be removed".into());
                 }
-                let members = self
+                let withdrawn = self
                     .vault
-                    .space_members()
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .filter(|(c, _)| c.body.device != device)
-                    .collect();
-                self.vault
-                    .set_space_members(members)
+                    .remove_space_device(device)
                     .map_err(|e| e.to_string())?;
                 self.sharing.confirm_remove = None;
-                self.sharing.notice = Some("Device access removed");
+                self.sharing.notice = Some(if withdrawn {
+                    "Device access removed; this participant's pending invitations were cancelled"
+                } else {
+                    "Device access removed"
+                });
                 return Ok(());
             }
             Action::Role(user, role) => {
