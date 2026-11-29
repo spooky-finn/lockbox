@@ -70,6 +70,7 @@ impl Settings {
             config.vault_icons.remove(id);
             config.touch_id.retain(|known| known != id);
             config.touch_id_fingers.remove(id);
+            config.touch_id_saved_at.remove(id);
         })
     }
 
@@ -171,6 +172,7 @@ impl Settings {
         self.update(|config| {
             config.touch_id.retain(|known| known != id);
             config.touch_id_fingers.remove(id);
+            config.touch_id_saved_at.remove(id);
 
             if enabled {
                 config.touch_id.push(id.to_owned());
@@ -178,24 +180,38 @@ impl Settings {
         })
     }
 
-    /// Turns Touch ID on for the finger set that was just confirmed.
-    pub(crate) fn enable_touch_id(&mut self, id: &str, fingers: String) -> Result<(), String> {
+    /// Turns Touch ID on for the finger set that was just confirmed, with a
+    /// key saved at `saved_at`.
+    pub(crate) fn enable_touch_id(
+        &mut self,
+        id: &str,
+        fingers: String,
+        saved_at: u64,
+    ) -> Result<(), String> {
         self.update(|config| {
             config.touch_id.retain(|known| known != id);
             config.touch_id.push(id.to_owned());
             config.touch_id_fingers.insert(id.to_owned(), fingers);
+            config.touch_id_saved_at.insert(id.to_owned(), saved_at);
         })
     }
 
-    /// Records the finger set of a vault enabled by an older build, which
+    /// After the passphrase saved a fresh key at `saved_at`: records that
+    /// time, and the finger set of a vault enabled by an older build, which
     /// did not keep one, as long as the vault still uses Touch ID.
-    pub(crate) fn pin_touch_id_fingers(&mut self, id: &str, fingers: String) -> Result<(), String> {
+    pub(crate) fn touch_id_refreshed(
+        &mut self,
+        id: &str,
+        fingers: String,
+        saved_at: u64,
+    ) -> Result<(), String> {
         self.update(|config| {
             if config.touch_id.iter().any(|known| known == id) {
                 config
                     .touch_id_fingers
                     .entry(id.to_owned())
                     .or_insert(fingers);
+                config.touch_id_saved_at.insert(id.to_owned(), saved_at);
             }
         })
     }

@@ -10,6 +10,7 @@ fn remembered_path_survives_a_restart() {
         recent_vaults: vec!["/tmp/vault.lbx".into()],
         touch_id: vec!["00ff".into()],
         touch_id_fingers: [("00ff".into(), "ab12".into())].into(),
+        touch_id_saved_at: [("00ff".into(), 1_700_000_000)].into(),
         auto_lock_minutes: 15,
         website_icons: true,
         space_names: [("/tmp/vault.lbx".into(), "Family".into())].into(),
@@ -64,6 +65,8 @@ fn touch_id_without_a_recorded_finger_set_keeps_the_older_layout() {
     assert!(config.touch_id_fingers.is_empty());
     let saved = serde_json::to_value(&config).unwrap();
     assert!(saved.get("touch_id_fingers").is_none());
+    assert!(config.touch_id_saved_at.is_empty());
+    assert!(saved.get("touch_id_saved_at").is_none());
 }
 
 #[test]

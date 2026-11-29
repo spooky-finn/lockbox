@@ -31,7 +31,13 @@ authentication on the same Mac, but still needs a fingerprint to decrypt it.
 
 Adding or removing enrolled fingerprints invalidates access. The application
 also checks the saved enrollment state and requires the passphrase after
-seven days. That seven-day check is application policy, not an enclave expiry.
+seven days. That seven-day check is application policy, not an enclave expiry:
+a process that copied the envelope earlier can still use it later. To keep the
+window short, the preferences record when each envelope was saved, and startup
+and the lock screen delete an expired envelope without a fingerprint prompt.
+A clock set more than five minutes behind the saving time also counts as
+expired. Every prompt uses a context with a zero Touch ID reuse window, so an
+earlier unlock of the Mac never stands in for a fresh fingerprint.
 Password unlock refreshes the encrypted envelope without a biometric prompt:
 encryption needs only the enclave public key. The root signing-key capsule
 retains its independent password encryption.

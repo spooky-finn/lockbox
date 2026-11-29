@@ -12,6 +12,10 @@ use zeroize::Zeroizing;
 /// The passphrase is required again this long after it was last typed.
 pub const PASSWORD_EVERY_SECS: u64 = 7 * 24 * 60 * 60;
 
+/// A clock this far behind the moment a key was saved still opens it, so
+/// small time corrections do not ask for the passphrase.
+const CLOCK_SLACK_SECS: u64 = 5 * 60;
+
 const REASON: &str = "unlock lockbox";
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -111,12 +115,36 @@ pub fn unlock(
         return Err(TouchIdError::FingersChanged);
     }
 
-    if now.saturating_sub(record.saved_at) >= PASSWORD_EVERY_SECS {
+    if expired(record.saved_at, now) {
         biometrics.delete(vault_id);
         return Err(TouchIdError::Expired);
     }
 
     Ok(record.key)
+}
+
+/// Whether a key saved at `saved_at` must give way to the passphrase at `now`.
+/// Setting the clock back past the saving time cannot stretch the 7 days.
+pub fn expired(saved_at: u64, now: u64) -> bool {
+    now.saturating_add(CLOCK_SLACK_SECS) < saved_at
+        || now.saturating_sub(saved_at) >= PASSWORD_EVERY_SECS
+}
+
+/// Deletes a key whose recorded saving time has expired, without a finger
+/// prompt, so it does not wait in the Keychain for the next Touch ID attempt.
+/// `saved_at` comes from the preferences; without it nothing is deleted and
+/// `unlock` checks the time stored inside the key. Returns whether it deleted.
+pub fn retire_expired(
+    biometrics: &dyn Biometrics,
+    vault_id: &str,
+    saved_at: Option<u64>,
+    now: u64,
+) -> bool {
+    let retire = saved_at.is_some_and(|saved_at| expired(saved_at, now));
+    if retire {
+        biometrics.delete(vault_id);
+    }
+    retire
 }
 
 /// Turns Touch ID on: the finger is checked before the key is stored.

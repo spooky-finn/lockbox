@@ -235,6 +235,14 @@ impl Locked {
             .filter(|id| config.touch_id.contains(id))
             .filter(|_| touchid::available(biometrics))
             .cloned();
+        // An expired key goes before any prompt; the passphrase saves a new one.
+        if let Some(id) = &self.touch_id {
+            let saved_at = config.touch_id_saved_at.get(id).copied();
+            if touchid::retire_expired(biometrics, id, saved_at, unix_now()) {
+                self.touch_id = None;
+                self.notice = Some(touchid::TouchIdError::Expired.to_string());
+            }
+        }
         self.auto_touch_id = auto && self.touch_id.is_some();
         self
     }

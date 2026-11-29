@@ -114,7 +114,9 @@ impl Screen {
                 .vault
                 .profile_summary()
                 .map(|profile| profile.space_name.to_owned());
-            locked.notice = reason.map(|reason| format!("Vault locked: {reason}"));
+            if let Some(reason) = reason {
+                locked.notice = Some(format!("Vault locked: {reason}"));
+            }
             if let Some(error) = save_error {
                 locked.notice = Some(format!(
                     "Unsaved edits were discarded when locking ({reason}): {error}",

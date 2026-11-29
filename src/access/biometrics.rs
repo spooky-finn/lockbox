@@ -39,6 +39,8 @@ pub(crate) struct Enrolment {
     worker: Worker<Result<String, String>>,
     phase: Arc<Mutex<Phase>>,
     owner: KeyOwner,
+    /// The time stored in the key, recorded once the enable is delivered.
+    saved_at: u64,
 }
 
 /// What an abandoned enrolment needs to remove its key, unless the
@@ -143,12 +145,12 @@ impl TouchId {
         let error = if with_password && enabled {
             let confirmed = settings.config.touch_id_fingers.get(&id).cloned();
             let key = vault.export_key();
-            match touchid::refresh(biometrics, &id, &key, unix_now(), confirmed.as_deref()) {
+            let now = unix_now();
+            match touchid::refresh(biometrics, &id, &key, now, confirmed.as_deref()) {
                 Ok(fingers) => {
-                    if confirmed.is_none() {
-                        // Best effort: until it is saved, the next unlock trusts again.
-                        let _ = settings.pin_touch_id_fingers(&id, fingers);
-                    }
+                    // Best effort: an unsaved finger set is trusted again on the
+                    // next unlock, and an unsaved time only defers the cleanup.
+                    let _ = settings.touch_id_refreshed(&id, fingers, now);
                     None
                 }
                 Err(TouchIdError::Unavailable) => None,
@@ -201,14 +203,16 @@ impl TouchId {
                 owner: owner.clone(),
                 phase: phase.clone(),
             };
+            let saved_at = unix_now();
             let worker = Worker::spawn(move |_| {
-                touchid::enable(&gate, &id, &key, unix_now())
+                touchid::enable(&gate, &id, &key, saved_at)
                     .map_err(|error| format!("Could not enable Touch ID: {error}"))
             });
             self.pending = Some(Enrolment {
                 worker,
                 phase,
                 owner,
+                saved_at,
             });
             None
         } else {
@@ -230,11 +234,21 @@ impl TouchId {
         if result.is_ok() {
             *phase(&enrolment.phase) = Phase::Delivered;
         }
+        let saved_at = enrolment.saved_at;
         self.pending = None;
         Some(result.and_then(|fingers| {
             self.enabled = true;
-            settings.enable_touch_id(&vault.id(), fingers)
+            settings.enable_touch_id(&vault.id(), fingers, saved_at)
         }))
+    }
+}
+
+/// Deletes the Touch ID keys of every vault whose recorded 7 days have run
+/// out, without a finger prompt. Only the passphrase is asked for again.
+pub(crate) fn retire_expired(config: &Config, biometrics: &dyn Biometrics, now: u64) {
+    for id in &config.touch_id {
+        let saved_at = config.touch_id_saved_at.get(id).copied();
+        touchid::retire_expired(biometrics, id, saved_at, now);
     }
 }
 
