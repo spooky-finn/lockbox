@@ -15,6 +15,11 @@ const SHORT_LINK_PREFIX: &str = "lockbox://i/";
 pub(crate) const MAX_LINK_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_TICKET_BYTES: usize = MAX_LINK_BYTES / 2;
 pub(crate) const MAX_CONTACT_BYTES: usize = 64 * 1024;
+/// Base64 of a sealed MAX_INVITATION_BYTES plaintext plus envelope framing.
+/// Not tighter on purpose: an honest Offer or Receipt carries the control
+/// history, bounded only by MAX_CACHE_BYTES (64 MiB raw). As base64 JSON that
+/// is about 85.4 MiB of plaintext and about 114 MiB sealed, too close to this
+/// limit to lower it without rejecting messages honest peers may send.
 pub(crate) const MAX_MESSAGE_BYTES: usize = 128 * 1024 * 1024 + 4096;
 pub(super) const TICKET_DOMAIN: &[u8] = b"lockbox.pairing.ticket\0";
 const REQUEST_DOMAIN: &[u8] = b"lockbox.pairing.request\0";

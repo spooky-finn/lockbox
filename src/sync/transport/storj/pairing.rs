@@ -70,7 +70,10 @@ impl Mailbox for Store {
         {
             return Err(TransportError::Budget);
         }
-        let mut bytes = Vec::with_capacity(length);
+        // The manifest is unauthenticated: anyone who can write this slot picks
+        // `length`. Memory therefore grows only with chunks actually downloaded
+        // and hash-checked, never up front from the declared length.
+        let mut bytes = Vec::with_capacity(length.min(CHUNK_BYTES));
         for (index, expected) in document.chunks.iter().enumerate() {
             cancel.check()?;
             let chunk = match self.0.get_key(format!("{prefix}chunks/{expected}.json")) {
