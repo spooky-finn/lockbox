@@ -1501,3 +1501,138 @@ fn removing_one_of_several_member_devices_keeps_that_users_pending_offers() {
     );
     assert_eq!(closed_reason(&owner, session), None);
 }
+
+/// A self-signed request any bucket writer can produce for a public ticket.
+fn junk_request(ticket: &Ticket, seed: u8) -> (Hash, Vec<u8>) {
+    let root = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+    let (device, certificate) = crate::sync::protocol::DeviceSecret::generate(&root).unwrap();
+    let contact = Contact::create(ticket, &format!("Junk {seed}"), certificate, &device).unwrap();
+    let request = contact.hash().unwrap();
+    let frame = Envelope::seal(
+        ticket,
+        request,
+        Kind::Request,
+        &ticket.body.controller.body,
+        &contact,
+    )
+    .unwrap();
+    (request, frame.bytes().unwrap())
+}
+
+#[test]
+fn rejecting_flooded_requests_frees_room_for_the_real_one_and_keeps_them_rejected() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(Arc::new(MemoryWitness::default()));
+    let path = directory.path().join("owner.lbx");
+    let mut owner = profile(&store, &path, "Owner");
+    let guest = profile(&store, &directory.path().join("guest.lbx"), "Guest");
+    let session = owner.create_link(0, 1).unwrap();
+    let ticket = ticket(&owner, session);
+    let mut junk = Vec::new();
+    for seed in 1..=PairingState::MAX_REQUESTS as u8 {
+        let (request, bytes) = junk_request(&ticket, seed);
+        owner
+            .receive_pairing(session, Slot::Request(request), &bytes, 0)
+            .unwrap();
+        junk.push((request, bytes));
+    }
+    let link = owner.issued_links().next().unwrap();
+    assert!(link.requests_full());
+    // The real request arrives after the flood.
+    let real = Contact::create(
+        &ticket,
+        "Guest",
+        guest.device_certificate().unwrap(),
+        &guest.profile.as_ref().unwrap().sync_secret(),
+    )
+    .unwrap();
+    let real_hash = real.hash().unwrap();
+    let real_bytes = Envelope::seal(
+        &ticket,
+        real_hash,
+        Kind::Request,
+        &ticket.body.controller.body,
+        &real,
+    )
+    .unwrap()
+    .bytes()
+    .unwrap();
+    assert!(matches!(
+        owner.receive_pairing(session, Slot::Request(real_hash), &real_bytes, 0),
+        Err(VaultError::Sync(Error::ResourceBudgetExceeded))
+    ));
+    // While full, the worker stops listing, so nothing more is consumed.
+    let plan = owner.pairing_plans(0).unwrap();
+    assert!(!plan[0].list_requests);
+
+    // Rejecting junk frees room, so the real request now fits.
+    owner.reject_link_request(session, junk[0].0).unwrap();
+    assert!(!owner.issued_links().next().unwrap().requests_full());
+    assert!(owner.pairing_plans(0).unwrap()[0].list_requests);
+    owner
+        .receive_pairing(session, Slot::Request(real_hash), &real_bytes, 0)
+        .unwrap();
+    let link = owner.issued_links().next().unwrap();
+    assert!(link.requests.contains_key(&real_hash));
+    assert!(link.requests.len() <= PairingState::MAX_REQUESTS);
+    assert!(link.rejected.contains(&junk[0].0));
+    // The rejected request stays rejected and does not come back.
+    owner
+        .receive_pairing(session, Slot::Request(junk[0].0), &junk[0].1, 0)
+        .unwrap();
+    let link = owner.issued_links().next().unwrap();
+    assert!(!link.requests.contains_key(&junk[0].0));
+    assert_eq!(link.pending_requests(), PairingState::MAX_REQUESTS);
+    assert!(
+        owner.pairing_plans(0).unwrap()[0]
+            .known_requests
+            .contains(&junk[0].0)
+    );
+    // The pruned profile still loads.
+    drop(owner);
+    let owner = store
+        .open(&path, &SecretString::from("test master".to_owned()))
+        .unwrap();
+    let link = owner.issued_links().next().unwrap();
+    assert!(link.requests.contains_key(&real_hash));
+    assert!(link.rejected.contains(&junk[0].0));
+}
+
+#[test]
+fn endless_flooding_and_rejecting_stops_at_the_link_and_never_blocks_other_links() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(Arc::new(MemoryWitness::default()));
+    let mut owner = profile(&store, &directory.path().join("owner.lbx"), "Owner");
+    let session = owner.create_link(0, 1).unwrap();
+    let ticket = ticket(&owner, session);
+    let max = PairingState::MAX_REQUESTS;
+    let mut seed = 1u8;
+    let mut rejections = 0;
+    // An attacker refills the link and the admin rejects every request.
+    while seed < 200 {
+        let (request, bytes) = junk_request(&ticket, seed);
+        seed += 1;
+        if owner
+            .receive_pairing(session, Slot::Request(request), &bytes, 0)
+            .is_err()
+        {
+            break;
+        }
+        owner.reject_link_request(session, request).unwrap();
+        rejections += 1;
+    }
+    let link = owner.issued_links().next().unwrap();
+    assert_eq!(rejections, max);
+    assert!(link.requests_full());
+    assert!(!owner.pairing_plans(0).unwrap()[0].list_requests);
+    let queued = owner.profile.as_ref().unwrap().pairing.outgoing.len();
+    assert!(queued <= max + 4, "{queued} deliveries queued");
+    // Pairing keeps working everywhere else, and the flooded link can be ended.
+    let other = owner.create_link(0, 1).unwrap();
+    owner.cancel_link(session).unwrap();
+    assert_eq!(
+        closed_reason(&owner, session),
+        Some(ClosedReason::Cancelled)
+    );
+    assert_eq!(closed_reason(&owner, other), None);
+}

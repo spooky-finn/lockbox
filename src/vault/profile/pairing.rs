@@ -207,6 +207,24 @@ impl Drop for PairingState {
     }
 }
 impl IssuedLink {
+    /// Requests still awaiting the admin's decision. Rejected ones do not
+    /// count against the link's request capacity.
+    pub fn pending_requests(&self) -> usize {
+        self.requests
+            .keys()
+            .filter(|request| !self.rejected.contains(request))
+            .count()
+    }
+
+    /// No further request fits until the admin rejects some. Every rejection
+    /// keeps a reply queued for the link's lifetime, so a link also stops
+    /// taking requests after as many rejections as it could ever hold
+    /// requests; the admin then cancels it and creates a new one.
+    pub fn requests_full(&self) -> bool {
+        self.pending_requests() >= PairingState::MAX_REQUESTS
+            || self.rejected.len() >= PairingState::MAX_REQUESTS
+    }
+
     pub fn public_link(&self) -> crate::sync::protocol::Result<String> {
         match &self.managed {
             Some(managed) => managed.link(),

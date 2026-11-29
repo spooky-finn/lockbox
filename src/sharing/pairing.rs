@@ -216,7 +216,19 @@ impl Pairing {
                 });
                 if let Err(error) = received {
                     // One malformed request cannot prevent other valid requests being reviewed.
-                    if matches!(slot, Slot::Request(_)) {
+                    if let Slot::Request(request) = slot {
+                        // A valid request refused only because the link is full is
+                        // fetched again once the admin rejects some.
+                        if matches!(
+                            error,
+                            crate::vault::VaultError::Sync(
+                                crate::sync::protocol::Error::ResourceBudgetExceeded
+                            )
+                        ) && vault.link_requests_full(session)
+                            && let Some(seen) = self.seen.get_mut(&session)
+                        {
+                            seen.remove(&request);
+                        }
                         continue;
                     }
                     failure = Some(error);
