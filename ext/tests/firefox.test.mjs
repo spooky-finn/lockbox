@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,7 +56,8 @@ test("real Firefox: installs MV3 package and loads popup/background modules", { 
     const installed = await send("webExtension.install", {
       extensionData: { type: "path", path: fileURLToPath(new URL("../dist/firefox", import.meta.url)) },
     });
-    assert.equal(installed.extension, "lockbox@lockbox.local");
+    const built = JSON.parse(await readFile(new URL("../dist/firefox/manifest.json", import.meta.url), "utf8"));
+    assert.equal(installed.extension, built.browser_specific_settings.gecko.id);
     const { extensions } = await send("webExtension.moz:listExtensions");
     const extension = extensions.find((item) => item.id === installed.extension);
     assert.equal(extension.isActive, true);

@@ -25,16 +25,22 @@ hold a competing vault lease. Lock/close the vault in that separate process firs
 
 Firefox:
 
-1. Open `about:debugging#/runtime/this-firefox`.
-2. Remove an older Lockbox temporary add-on if it points to another directory.
-3. Click **Load Temporary Add-on**, select `ext/dist/firefox/manifest.json`.
-4. Register the thin native relay once:
+1. Register the thin native relay once. This creates a random per-install add-on
+   ID in `ext/.gecko-id` (owner-only, ignored by Git) and allows only that ID:
 
    ```sh
    node ext/scripts/register-host.mjs --browser firefox \
      --host "$PWD/target/release/lockbox-browser-host"
+   npm --prefix ext run build
    ```
 
+   The build puts the same ID into `ext/dist/firefox/manifest.json`. Keep
+   `ext/.gecko-id`: deleting it and registering again creates a different ID.
+2. Open `about:debugging#/runtime/this-firefox`.
+3. Remove an older Lockbox temporary add-on if it points to another directory or
+   shows the ID `lockbox@lockbox.local`.
+4. Click **Load Temporary Add-on**, select `ext/dist/firefox/manifest.json`.
+   `about:debugging` must show the ID from `ext/.gecko-id`.
 5. Open an HTTPS login page. Click the extensions puzzle, then **Lockbox** and
    **Open Lockbox**. To keep its icon visible, pin Lockbox from the extensions menu.
 6. Unlock in the desktop app using its normal password or Touch ID flow. The
@@ -44,6 +50,24 @@ Firefox:
 Temporary Firefox add-ons disappear on browser restart. Load the manifest again.
 After extension changes, rebuild and click **Reload** in `about:debugging`.
 Permanent Firefox distribution requires Mozilla signing.
+
+Why a per-install ID: a temporary add-on does not own its ID, and Firefox lets any
+add-on whose ID is in the native manifest start the relay. Older setups allowed the
+shared ID `lockbox@lockbox.local`, which any other add-on can declare to check
+which sites have saved logins and to request fills. Without `ext/.gecko-id` the
+build still uses that shared ID, so an existing registration keeps working, and
+the build prints a warning. To switch an existing Firefox setup:
+
+1. Inspect the old manifest
+   (`~/Library/Application Support/Mozilla/NativeMessagingHosts/app.lockbox.browser.json`).
+   If `allowed_extensions` is `["lockbox@lockbox.local"]`, delete that file yourself;
+   registration never replaces it.
+2. Run the registration and build from step 1 above.
+3. In `about:debugging`, remove the old Lockbox temporary add-on and load
+   `ext/dist/firefox/manifest.json` again.
+
+Builds made elsewhere, such as release ZIPs, keep the shared ID and do not match a
+per-install registration.
 
 Chrome:
 
