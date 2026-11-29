@@ -115,8 +115,39 @@ fn after_seven_days_the_password_is_required() {
 #[test]
 fn typing_the_password_restarts_the_seven_days() {
     let fake = enabled();
-    refresh(&fake, "vault", &KEY, 6 * DAY).unwrap();
+    let confirmed = finger_set(&[1, 2, 3]);
+    refresh(&fake, "vault", &KEY, 6 * DAY, Some(&confirmed)).unwrap();
     assert!(unlock(&fake, "vault", 10 * DAY).is_ok());
+}
+
+#[test]
+fn enabling_returns_the_confirmed_finger_set() {
+    let fake = FakeBiometrics::default();
+    assert_eq!(enable(&fake, "vault", &KEY, 0), Ok(finger_set(&[1, 2, 3])));
+    assert_ne!(finger_set(&[1, 2, 3]), finger_set(&[4, 5, 6]));
+}
+
+#[test]
+fn password_refresh_never_stores_the_key_for_an_unconfirmed_finger_set() {
+    let fake = enabled();
+    let confirmed = finger_set(&[1, 2, 3]);
+    *fake.fingers.lock().unwrap() = Some(vec![4, 5, 6]);
+    assert_eq!(
+        refresh(&fake, "vault", &KEY, DAY, Some(&confirmed)),
+        Err(TouchIdError::FingersChanged)
+    );
+    assert!(fake.items.lock().unwrap().is_empty());
+    assert_eq!(fake.prompts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn password_refresh_without_a_recorded_set_trusts_the_current_one() {
+    let fake = FakeBiometrics::default();
+    assert_eq!(
+        refresh(&fake, "vault", &KEY, 0, None),
+        Ok(finger_set(&[1, 2, 3]))
+    );
+    assert!(unlock(&fake, "vault", DAY).is_ok());
 }
 
 #[test]
