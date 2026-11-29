@@ -596,6 +596,81 @@ impl Vault {
         self.close_link(session, ClosedReason::Cancelled)
     }
 
+    /// Remove one device from the roster. When it was the user's last member
+    /// device, that user's unconsumed offers and link approvals in this space
+    /// are cancelled too, so a later consent cannot re-admit them unattended.
+    /// Offers are withdrawn before the roster changes, so a failed save leaves
+    /// the device listed and a retry repeats both steps. Returns whether any
+    /// offer or link approval was withdrawn.
+    pub(crate) fn remove_space_device(&mut self, device: Hash) -> Result<bool> {
+        let members = self.space_members()?;
+        let user = members
+            .iter()
+            .find(|(c, _)| c.body.device == device)
+            .map(|(c, _)| c.body.user);
+        let members: Vec<_> = members
+            .into_iter()
+            .filter(|(c, _)| c.body.device != device)
+            .collect();
+        let departed = user.filter(|user| members.iter().all(|(c, _)| c.body.user != *user));
+        let withdrawn = match departed {
+            Some(user) => self.cancel_offers_for_user(user)?,
+            None => false,
+        };
+        self.set_space_members(members)?;
+        Ok(withdrawn)
+    }
+
+    /// Withdraw only offers that were never consumed; reserved admissions keep
+    /// finishing through recovery exactly as before.
+    fn cancel_offers_for_user(&mut self, user: Hash) -> Result<bool> {
+        let descriptor = self.space_descriptor().ok_or(Error::UnauthorizedDevice)?;
+        let profile = self.profile.as_ref().ok_or(Error::UnauthorizedDevice)?;
+        let consumed = |id: Hash| {
+            profile
+                .sharing
+                .issued
+                .get(&id)
+                .is_some_and(|record| record.admission.is_some())
+        };
+        let links: Vec<Hash> = profile
+            .pairing
+            .issued
+            .values()
+            .filter(|link| {
+                link.closed.is_none()
+                    && link.ticket.body.descriptor == descriptor
+                    && link.approval.as_ref().is_some_and(|approval| {
+                        link.requests
+                            .get(&approval.request)
+                            .is_some_and(|c| c.body.certificate.body.user == user)
+                            && !approval.invitation.is_some_and(consumed)
+                    })
+            })
+            .map(|link| link.ticket.body.id)
+            .collect();
+        let offers: Vec<Hash> = profile
+            .sharing
+            .issued
+            .values()
+            .filter(|record| {
+                !record.cancelled
+                    && record.admission.is_none()
+                    && record.invitation.descriptor() == &descriptor
+                    && record.invitation.recipient().body.user == user
+            })
+            .map(|record| record.invitation.id())
+            .collect();
+        let withdrawn = !links.is_empty() || !offers.is_empty();
+        for session in links {
+            self.close_link(session, ClosedReason::Cancelled)?;
+        }
+        for id in offers {
+            self.cancel_invitation(id)?;
+        }
+        Ok(withdrawn)
+    }
+
     pub(crate) fn can_forget_link(&self, session: Hash) -> bool {
         self.profile.as_ref().is_some_and(|profile| {
             profile
