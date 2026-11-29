@@ -112,6 +112,17 @@ impl SpaceSync {
         self.worker = None;
     }
 
+    /// Stands in for an exchange that is still in flight.
+    #[cfg(test)]
+    pub(crate) fn test_hold_worker(&mut self) {
+        self.worker = Some(Worker::ready(Ok(Reply::Uploaded(Vec::new()))));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_has_worker(&self) -> bool {
+        self.worker.is_some()
+    }
+
     pub fn needs_tick(&self, editing: bool) -> bool {
         !editing
             && !self.stopped

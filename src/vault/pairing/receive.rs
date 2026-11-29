@@ -13,12 +13,28 @@ use crate::{
 };
 
 impl Vault {
+    /// Delivers one slot with no sync worker to suspend.
+    #[cfg(test)]
     pub(crate) fn receive_pairing(
         &mut self,
         session: Hash,
         slot: Slot,
         bytes: &[u8],
         now: u64,
+    ) -> Result<()> {
+        self.receive_pairing_with(session, slot, bytes, now, &mut || {})
+    }
+
+    /// `before_membership` runs once a Consent or Receipt has opened and
+    /// verified, just before it changes the roster, and never for bytes that
+    /// fail those checks.
+    pub(crate) fn receive_pairing_with(
+        &mut self,
+        session: Hash,
+        slot: Slot,
+        bytes: &[u8],
+        now: u64,
+        before_membership: &mut dyn FnMut(),
     ) -> Result<()> {
         self.ensure_profile_writable()?;
         if bytes.len() > slot.budget() {
@@ -41,9 +57,9 @@ impl Vault {
             .as_ref()
             .is_some_and(|profile| profile.pairing.issued.contains_key(&session))
         {
-            self.receive_link_request(session, slot, bytes, now)
+            self.receive_link_request(session, slot, bytes, now, before_membership)
         } else {
-            self.receive_link_reply(session, slot, bytes, now)
+            self.receive_link_reply(session, slot, bytes, now, before_membership)
         }
     }
 
@@ -53,6 +69,7 @@ impl Vault {
         slot: Slot,
         bytes: &[u8],
         now: u64,
+        before_membership: &mut dyn FnMut(),
     ) -> Result<()> {
         let profile = self.profile.as_ref().ok_or(Error::UnauthorizedDevice)?;
         let link = profile
@@ -112,6 +129,7 @@ impl Vault {
                     return Err(Error::InvalidInvitation.into());
                 }
                 self.verify_invitation_response(&consent, now)?;
+                before_membership();
                 let receipt = self.admit_invitation(consent, now)?;
                 if link.managed.is_none() && !self.has_delivery(session, Slot::Receipt(request)) {
                     let frame = Envelope::seal(
@@ -192,6 +210,7 @@ impl Vault {
         slot: Slot,
         bytes: &[u8],
         now: u64,
+        before_membership: &mut dyn FnMut(),
     ) -> Result<()> {
         let profile = self.profile.as_ref().ok_or(Error::UnauthorizedDevice)?;
         let link = profile
@@ -275,6 +294,7 @@ impl Vault {
                     return Err(Error::InvalidInvitation.into());
                 }
                 self.verify_join_receipt(&receipt)?;
+                before_membership();
                 self.join_with_storage(receipt.clone(), provider)?;
                 let ack = Joined::create(
                     &link.ticket,

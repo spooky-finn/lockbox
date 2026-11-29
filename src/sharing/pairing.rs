@@ -207,16 +207,20 @@ impl Pairing {
             seen.extend(reply.seen);
             let mut failure = None;
             for (slot, bytes) in reply.incoming {
-                if matches!(slot, Slot::Consent(_) | Slot::Receipt(_)) {
+                // Only a reply that opened and verified reaches the membership
+                // change, so junk at a probed slot leaves the space sync running.
+                let mut suspended = false;
+                let received = vault.receive_pairing_with(session, slot, &bytes, now, &mut || {
                     sync.suspend();
-                }
-                if let Err(error) = vault.receive_pairing(session, slot, &bytes, now) {
+                    suspended = true;
+                });
+                if let Err(error) = received {
                     // One malformed request cannot prevent other valid requests being reviewed.
                     if matches!(slot, Slot::Request(_)) {
                         continue;
                     }
                     failure = Some(error);
-                } else if matches!(slot, Slot::Consent(_) | Slot::Receipt(_)) {
+                } else if suspended {
                     sync.saved();
                 }
             }
@@ -293,8 +297,23 @@ impl Pairing {
                 // Fetch terminal policy first; an old in-flight offer must not bypass cancellation.
                 for slot in &plan.probes {
                     cancel.check()?;
-                    if let Some(bytes) = mailbox.get(session, *slot, &cancel)? {
-                        reply.incoming.push((*slot, bytes));
+                    match mailbox.get(session, *slot, &cancel) {
+                        Ok(Some(bytes)) => reply.incoming.push((*slot, bytes)),
+                        Ok(None) => {}
+                        // Any bucket writer can garble a probed slot. Such an object
+                        // reads as absent for this slot only and is probed again next
+                        // round; other slots, deliveries and requests still proceed.
+                        Err(
+                            error @ (TransportError::Budget
+                            | TransportError::InvalidResponse
+                            | TransportError::Verification(_)),
+                        ) => {
+                            dioxus::logger::tracing::warn!(
+                                "pairing: skipped an unreadable {} object: {error}",
+                                slot.key()
+                            );
+                        }
+                        Err(error) => return Err(error),
                     }
                 }
                 for delivery in &plan.outgoing {
