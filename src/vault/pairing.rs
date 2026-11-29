@@ -671,6 +671,21 @@ impl Vault {
         Ok(withdrawn)
     }
 
+    /// An invitation offered through a still-open link must stay recorded:
+    /// the link needs it to finish or expire, and the joiner may still be
+    /// waiting for its receipt.
+    pub(crate) fn invitation_held_by_open_link(&self, id: Hash) -> bool {
+        self.profile.as_ref().is_some_and(|profile| {
+            profile.pairing.issued.values().any(|link| {
+                link.closed.is_none()
+                    && link
+                        .approval
+                        .as_ref()
+                        .is_some_and(|approval| approval.invitation == Some(id))
+            })
+        })
+    }
+
     pub(crate) fn can_forget_link(&self, session: Hash) -> bool {
         self.profile.as_ref().is_some_and(|profile| {
             profile
@@ -711,11 +726,17 @@ impl Vault {
         if link.closed.is_some() {
             return Ok(());
         }
+        // A forgotten invitation record is already terminal locally; there is
+        // nothing left to cancel, so closing must not fail on its absence.
         if reason != ClosedReason::Used
             && let Some(invitation) = link
                 .approval
                 .as_ref()
                 .and_then(|approval| approval.invitation)
+            && self
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.sharing.issued.contains_key(&invitation))
         {
             self.cancel_invitation(invitation)?;
         }
@@ -817,12 +838,21 @@ impl Vault {
                 self.close_link(link.ticket.body.id, ClosedReason::Cancelled)?;
                 continue;
             }
-            let reserved = status.is_some_and(|status| {
-                matches!(
-                    status,
-                    InvitationStatus::Admitting | InvitationStatus::Admitted
-                )
-            });
+            // An offer whose local record was forgotten (possible in profiles from
+            // older builds) may already be admitted. Expiring it would publish a
+            // closure the joiner reads before its receipt, so it is left open.
+            let forgotten = link
+                .approval
+                .as_ref()
+                .is_some_and(|approval| approval.invitation.is_some())
+                && status.is_none();
+            let reserved = forgotten
+                || status.is_some_and(|status| {
+                    matches!(
+                        status,
+                        InvitationStatus::Admitting | InvitationStatus::Admitted
+                    )
+                });
             if now >= link.ticket.body.expires_at.0 && !reserved {
                 self.close_link(link.ticket.body.id, ClosedReason::Expired)?;
                 continue;
