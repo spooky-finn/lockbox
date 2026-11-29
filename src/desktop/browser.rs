@@ -10,6 +10,11 @@ static REQUESTS: std::sync::Mutex<std::collections::VecDeque<DesktopRequest>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 #[cfg(unix)]
 static CONNECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when a request came from a program that is not a verified browser.
+#[cfg(unix)]
+static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(unix)]
+const OVERLAY_STYLE: &str = "position:fixed;top:36px;right:20px;width:min(420px,90vw);max-height:45vh;overflow:auto;z-index:10000;padding:18px;border:1px solid #718368;border-radius:12px;background:var(--panel, #242824);color:var(--text, #f4f4ed);box-shadow:0 8px 32px #0006";
 /// The prompt appears and takes focus on its own, so a click already aimed at the
 /// controls beneath it must not count as consent.
 #[cfg(unix)]
@@ -28,14 +33,21 @@ pub fn receive(link: &str) {
         }
         let link = link.to_owned();
         std::thread::spawn(move || {
-            if let Ok(request) = DesktopRequest::connect(&link) {
-                let mut requests = REQUESTS.lock().unwrap();
-                requests.retain(DesktopRequest::active);
-                if requests.is_empty() {
-                    requests.push_back(request);
-                } else {
-                    let _ = request.respond(None);
+            match DesktopRequest::connect(&link) {
+                Ok(request) => {
+                    let mut requests = REQUESTS.lock().unwrap();
+                    requests.retain(DesktopRequest::active);
+                    if requests.is_empty() {
+                        requests.push_back(request);
+                    } else {
+                        let _ = request.respond(None);
+                    }
                 }
+                // The website is never read from an unverified requester.
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    REFUSED.store(true, Ordering::SeqCst);
+                }
+                Err(_) => {}
             }
             CONNECTING.store(false, Ordering::SeqCst);
         });
@@ -52,14 +64,20 @@ pub(crate) fn BrowserConsent() -> Element {
     }
     #[cfg(unix)]
     {
+        use crate::desktop::i18n::{Text, use_language};
         let state = use_context::<Session>();
+        let language = use_language();
         let mut pending = use_signal(|| None::<DesktopRequest>);
+        let mut refused = use_signal(|| false);
         let mut shown = use_signal(std::time::Instant::now);
         let mut ready = use_signal(|| false);
         // One window claims each request. The selected window is brought forward.
         use_future(move || async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                if REFUSED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    refused.set(true);
+                }
                 if pending
                     .peek()
                     .as_ref()
@@ -78,6 +96,7 @@ pub(crate) fn BrowserConsent() -> Element {
                     if let Some(request) = request.filter(DesktopRequest::active) {
                         shown.set(std::time::Instant::now());
                         ready.set(false);
+                        refused.set(false);
                         pending.set(Some(request));
                         let window = dioxus::desktop::window();
                         window.set_visible(true);
@@ -89,9 +108,21 @@ pub(crate) fn BrowserConsent() -> Element {
         });
         let read = pending.read();
         let Some(request) = read.as_ref() else {
-            return rsx! {};
+            if !refused() {
+                return rsx! {};
+            }
+            return rsx! {
+                section { class: "browser-consent", style: OVERLAY_STYLE, role: "status",
+                    p { {language.text(Text::BrowserRequestRefused)} }
+                    button { onclick: move |_| refused.set(false), {language.text(Text::DismissBrowserNotice)} }
+                }
+            };
         };
         let origin = request.origin.clone();
+        let requester = request
+            .requester
+            .as_ref()
+            .map(|name| language.format(Text::BrowserRequestedBy, &[name]));
         let deadline = request.deadline;
         let session = state.read();
         let entries: Vec<_> = match &*session {
@@ -117,8 +148,11 @@ pub(crate) fn BrowserConsent() -> Element {
         let saving = matches!(&*session, Screen::Unlocked(u) if u.saving_draft());
         let disarmed = !ready();
         rsx! {
-            section { class: "browser-consent", style: "position:fixed;top:36px;right:20px;width:min(420px,90vw);max-height:45vh;overflow:auto;z-index:10000;padding:18px;border:1px solid #718368;border-radius:12px;background:var(--panel, #242824);color:var(--text, #f4f4ed);box-shadow:0 8px 32px #0006", role: "region", aria_label: "Browser autofill request",
+            section { class: "browser-consent", style: OVERLAY_STYLE, role: "region", aria_label: "Browser autofill request",
                 strong { "Browser autofill" }
+                if let Some(requester) = requester {
+                    p { "{requester}" }
+                }
                 p { "Requested website: " code { "{origin}" } }
                 if locked {
                     p { "Unlock Lockbox below to choose an account. Your passphrase stays in this app." }

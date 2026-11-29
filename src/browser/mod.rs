@@ -8,6 +8,8 @@ use url::{Origin, Url};
 use zeroize::Zeroizing;
 pub mod bridge;
 pub(crate) mod index;
+#[cfg(unix)]
+mod requester;
 const MAX_MESSAGE: usize = 64 * 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

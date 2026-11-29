@@ -161,6 +161,15 @@ unambiguous. Shadow DOM and username-only steps require manual entry.
   possession of the full request token before the relay discloses the origin.
   The reply goes back on that connection; no HTTP listener, browser URL callback,
   credential files, clipboard, cloud server or telemetry is involved.
+- On macOS the desktop asks the kernel which process owns the relay socket and
+  checks that process's parent, the browser that started the relay. It must be an
+  app signed with a Developer ID or by the Mac App Store, and the prompt shows its
+  name (**Requested by: …**). Requests started by a shell, a script, an ad-hoc
+  signed or unsigned program (including unsigned Chromium builds) or Apple's own
+  tools are refused before the website is read, and Lockbox shows a notice. The
+  native manifest must point to the relay binary itself, not to a wrapper script.
+  After a browser updates itself, restart it if requests are refused. Linux does
+  not check the requester.
 - Unlocking does not approve autofill. The user selects an exact-origin account
   in the app. Approval rechecks the current unlocked vault and entry origin.
 - The extension checks the active tab before and after desktop consent. The page
@@ -168,8 +177,9 @@ unambiguous. Shadow DOM and username-only steps require manual entry.
   form safety before filling. Navigation and unsafe changes abort the operation.
 - Secrets are wiped on Rust buffer drop. Browser JS/IPC/DOM copies cannot be
   guaranteed erased. A website can read credentials filled into its own form.
-- A compromised OS, browser or process running as the same user is outside this
-  boundary. This implementation has not received an independent security audit.
+- A compromised OS or browser is outside this boundary, and so is a process
+  running as the same user that changes the browser, its extensions or the native
+  manifest. This implementation has not received an independent security audit.
 
 ## Verification
 
