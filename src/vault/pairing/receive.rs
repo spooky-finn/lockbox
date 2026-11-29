@@ -93,21 +93,37 @@ impl Vault {
                 if contact.hash()? != request {
                     return Err(Error::InvalidInvitation.into());
                 }
-                if link.requests.contains_key(&request) {
+                // A request the admin already rejected stays decided, even when
+                // its stored copy was dropped to make room.
+                if link.requests.contains_key(&request) || link.rejected.contains(&request) {
                     return Ok(());
                 }
-                if link.requests.len() >= PairingState::MAX_REQUESTS {
+                // Only undecided requests use up the capacity, so rejecting junk
+                // makes room. The caller retries a request refused here.
+                if link.requests_full() {
                     return Err(Error::ResourceBudgetExceeded.into());
                 }
-                self.profile
+                let issued = self
+                    .profile
                     .as_mut()
                     .unwrap()
                     .pairing
                     .issued
                     .get_mut(&session)
-                    .unwrap()
-                    .requests
-                    .insert(request, contact);
+                    .unwrap();
+                // The stored total keeps the bound older builds check on load:
+                // drop the copy of one rejected request, keeping its rejection
+                // and any queued reply.
+                if issued.requests.len() >= PairingState::MAX_REQUESTS
+                    && let Some(rejected) = issued
+                        .requests
+                        .keys()
+                        .find(|stored| issued.rejected.contains(stored))
+                        .copied()
+                {
+                    issued.requests.remove(&rejected);
+                }
+                issued.requests.insert(request, contact);
                 self.save_pairing()
             }
             Slot::Consent(request) => {

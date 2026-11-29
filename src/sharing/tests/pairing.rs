@@ -558,3 +558,75 @@ fn unreadable_consent_or_receipt_leaves_the_space_sync_running() {
     assert!(!guest_sync.test_has_worker());
     assert!(guest.joining_link().unwrap().joined);
 }
+
+/// A self-signed request any bucket writer can produce for a public ticket.
+fn junk_request(ticket: &crate::sync::protocol::pairing::Ticket, seed: u8) -> (Hash, Vec<u8>) {
+    use crate::sync::protocol::pairing::{Contact, Envelope, Kind};
+    let root = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+    let (device, certificate) = crate::sync::protocol::DeviceSecret::generate(&root).unwrap();
+    let contact = Contact::create(ticket, &format!("Junk {seed}"), certificate, &device).unwrap();
+    let request = contact.hash().unwrap();
+    let frame = Envelope::seal(
+        ticket,
+        request,
+        Kind::Request,
+        &ticket.body.controller.body,
+        &contact,
+    )
+    .unwrap();
+    (request, frame.bytes().unwrap())
+}
+
+#[test]
+fn a_request_refused_by_a_full_link_is_fetched_again_after_a_rejection() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut owner = profile(&directory, "Owner");
+    let session = owner.create_link(0, 1).unwrap();
+    let ticket = owner.issued_links().next().unwrap().ticket.clone();
+    let memory = Arc::new(Memory::default());
+    let mut controller = Pairing::new(Some(Arc::new(Factory(memory.clone()))));
+    let mut sync = SpaceSync::default();
+    cycle(&mut controller, &mut owner, &mut sync);
+    let mut stored = Vec::new();
+    for seed in 1..crate::vault::profile::pairing::PairingState::MAX_REQUESTS as u8 {
+        let (request, bytes) = junk_request(&ticket, seed);
+        owner
+            .receive_pairing(session, Slot::Request(request), &bytes, 1)
+            .unwrap();
+        stored.push(request);
+    }
+    // Two valid requests arrive in one listing while only one slot is left.
+    let arriving: Vec<Hash> = [100, 101]
+        .into_iter()
+        .map(|seed| {
+            let (request, bytes) = junk_request(&ticket, seed);
+            memory
+                .messages
+                .lock()
+                .unwrap()
+                .insert((session, Slot::Request(request)), bytes);
+            request
+        })
+        .collect();
+    for _ in 0..3 {
+        cycle(&mut controller, &mut owner, &mut sync);
+    }
+    let link = owner.issued_links().next().unwrap();
+    assert!(link.requests_full());
+    let held = arriving
+        .iter()
+        .filter(|request| link.requests.contains_key(request))
+        .count();
+    assert_eq!(held, 1);
+    owner.reject_link_request(session, stored[0]).unwrap();
+    for _ in 0..3 {
+        cycle(&mut controller, &mut owner, &mut sync);
+    }
+    let link = owner.issued_links().next().unwrap();
+    assert!(
+        arriving
+            .iter()
+            .all(|request| link.requests.contains_key(request))
+    );
+    assert!(link.requests.len() <= crate::vault::profile::pairing::PairingState::MAX_REQUESTS);
+}

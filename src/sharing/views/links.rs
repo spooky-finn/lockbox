@@ -262,8 +262,9 @@ fn LinkCard(session: Hash, blocked: bool) -> Element {
                             p { {language.text(Text::SharingVerificationCode)} }
                             code { class: "sharing-code", "{link.ticket.verification_code().map(|code| code.to_string()).unwrap_or_default()}" }
                         }
-                        if ready && link.requests.is_empty() { p { role: "status", {language.text(Text::LinkWaitingRequests)} } }
+                        if ready && link.pending_requests() == 0 { p { role: "status", {language.text(Text::LinkWaitingRequests)} } }
                     }
+                    if link.requests_full() { p { role: "status", {language.text(Text::LinkRequestsFull)} } }
                 } else {
                     p { role: "status", {language.text(if link.ticket.body.chat_role.is_some() { Text::ChatApproved } else { Text::LinkApprovedWaiting })} }
                     if link.managed.is_some() && link.approval.as_ref().and_then(|a| a.invitation).is_some_and(|id| matches!(u.vault.invitation_status(id,0), Ok(crate::vault::InvitationStatus::Admitted))) {

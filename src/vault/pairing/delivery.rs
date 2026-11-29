@@ -46,8 +46,17 @@ impl Vault {
                 ticket: link.ticket.clone(),
                 outgoing: self.pending_deliveries(link.ticket.body.id),
                 probes,
-                list_requests: link.closed.is_none() && link.approval.is_none(),
-                known_requests: link.requests.keys().copied().collect(),
+                // A full link waits for the admin instead of consuming requests
+                // it cannot store, so none is marked seen and lost.
+                list_requests: link.closed.is_none()
+                    && link.approval.is_none()
+                    && !link.requests_full(),
+                known_requests: link
+                    .requests
+                    .keys()
+                    .chain(&link.rejected)
+                    .copied()
+                    .collect(),
             });
         }
         for link in profile.pairing.joining.values() {

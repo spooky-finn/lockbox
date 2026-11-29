@@ -686,6 +686,17 @@ impl Vault {
         })
     }
 
+    /// The issued link holds as many undecided requests as it can store.
+    pub(crate) fn link_requests_full(&self, session: Hash) -> bool {
+        self.profile.as_ref().is_some_and(|profile| {
+            profile
+                .pairing
+                .issued
+                .get(&session)
+                .is_some_and(IssuedLink::requests_full)
+        })
+    }
+
     pub(crate) fn can_forget_link(&self, session: Hash) -> bool {
         self.profile.as_ref().is_some_and(|profile| {
             profile
