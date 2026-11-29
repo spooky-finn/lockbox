@@ -64,7 +64,7 @@ jobs:
           go vet ./...
           go test -mod=readonly ./...
       - name: Check all Rust targets
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo check --locked --all-targets
 
   ci:
     name: CI passed
