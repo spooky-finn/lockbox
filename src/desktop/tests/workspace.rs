@@ -88,14 +88,23 @@ fn autosave_retains_version_snapshots_authorship_and_local_time_without_noop_rev
     workspace.autosave_draft().unwrap();
     workspace.draft.as_mut().unwrap().entry.password = "second-fictional-password".into();
     workspace.autosave_draft().unwrap();
+    assert_eq!(workspace.vault.record_history().unwrap().len(), 1);
+    workspace.close_draft().unwrap();
+    workspace.start_edit();
+    workspace.draft.as_mut().unwrap().entry.password = "third-fictional-password".into();
+    workspace.autosave_draft().unwrap();
 
     let history = workspace.vault.record_history().unwrap();
     assert_eq!(history.len(), 2);
     assert!(history[0].before.is_empty());
-    assert_eq!(history[1].before[0].password, "first-fictional-password");
+    assert_eq!(
+        history[0].after.as_ref().unwrap().password,
+        "second-fictional-password"
+    );
+    assert_eq!(history[1].before[0].password, "second-fictional-password");
     assert_eq!(
         history[1].after.as_ref().unwrap().password,
-        "second-fictional-password"
+        "third-fictional-password"
     );
     assert_eq!(history[1].actor, "Local user");
     assert_eq!(history[1].device, "Local vault");
@@ -116,6 +125,83 @@ fn autosave_retains_version_snapshots_authorship_and_local_time_without_noop_rev
     assert_eq!(
         serde_json::to_vec(&persisted).unwrap(),
         serde_json::to_vec(&history).unwrap()
+    );
+}
+
+#[test]
+fn one_editing_session_keeps_one_local_revision_and_forgets_a_reverted_paste() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut workspace = unlocked(&dir);
+    let id = add(&mut workspace, "Session", "user", "https://example.invalid");
+    let history_for = |workspace: &crate::desktop::workspace::Unlocked| {
+        workspace.vault.record_history_for(Some(&id)).unwrap()
+    };
+    assert_eq!(history_for(&workspace).len(), 1);
+
+    workspace.start_edit();
+    let draft = workspace.draft.as_mut().unwrap();
+    draft.entry.password = "pasted-fictional-secret".into();
+    draft
+        .entry
+        .add_attachment("payload.bin".into(), vec![7; 4096])
+        .unwrap();
+    workspace.autosave_draft().unwrap();
+    workspace.draft.as_mut().unwrap().entry.password = "typed-fictional-password".into();
+    workspace.autosave_draft().unwrap();
+    // Every pause still reaches the disk, so a crash keeps the latest text.
+    assert_eq!(
+        reopen(&workspace).entries[0].password,
+        "typed-fictional-password"
+    );
+    workspace.draft.as_mut().unwrap().entry.notes = "more fictional notes".into();
+    workspace.autosave_draft().unwrap();
+    workspace.close_draft().unwrap();
+
+    let history = history_for(&workspace);
+    assert_eq!(history.len(), 2, "one revision per editing session");
+    assert_eq!(history[1].before.len(), 1);
+    assert_eq!(history[1].before[0].password, "");
+    assert!(history[1].before[0].attachments.is_empty());
+    let after = history[1].after.as_ref().unwrap();
+    assert_eq!(after.password, "typed-fictional-password");
+    assert_eq!(after.notes, "more fictional notes");
+    assert!(history.iter().all(|revision| {
+        revision
+            .before
+            .iter()
+            .chain(&revision.after)
+            .all(|entry| entry.password != "pasted-fictional-secret")
+    }));
+
+    // A session that ends where it started leaves no revision behind.
+    workspace.start_edit();
+    workspace.draft.as_mut().unwrap().entry.password = "pasted-fictional-secret".into();
+    workspace.autosave_draft().unwrap();
+    workspace.draft.as_mut().unwrap().entry.password = "typed-fictional-password".into();
+    workspace.autosave_draft().unwrap();
+    workspace.close_draft().unwrap();
+    assert_eq!(history_for(&workspace).len(), 2);
+
+    // The next session starts a new revision from the saved state.
+    workspace.start_edit();
+    workspace.draft.as_mut().unwrap().entry.title = "Renamed session".into();
+    workspace.autosave_draft().unwrap();
+    workspace.close_draft().unwrap();
+    let history = history_for(&workspace);
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[2].before[0].title, "Session");
+    assert_eq!(history[2].before[0].notes, "more fictional notes");
+    assert_ne!(history[1].revision, history[2].revision);
+
+    let all = workspace.vault.record_history().unwrap();
+    let path = workspace.vault.path().to_path_buf();
+    drop(workspace);
+    let reopened =
+        crate::vault::Vault::open(&path, &secrecy::SecretString::from("master".to_owned()))
+            .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&reopened.record_history().unwrap()).unwrap(),
+        serde_json::to_vec(&all).unwrap()
     );
 }
 

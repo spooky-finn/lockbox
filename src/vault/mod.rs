@@ -157,6 +157,9 @@ pub struct Vault {
     recovery: Option<recovery::RecoverySlots>,
     pub(in crate::vault) entries: Vec<Entry>,
     history: RefCell<Vec<crate::records::history::RecordChange>>,
+    /// In memory only: the editor session whose local revision later saves
+    /// of the same record replace instead of appending another one.
+    history_session: Option<history::HistorySession>,
     saved_entries: RefCell<Vec<Entry>>,
     pub(in crate::vault) folders: Vec<Folder>,
     local_icon: Option<crate::sync::protocol::SpaceIcon>,
@@ -275,6 +278,7 @@ impl Vault {
             recovery,
             entries: Vec::new(),
             history: RefCell::default(),
+            history_session: None,
             saved_entries: RefCell::default(),
             folders: Vec::new(),
             local_icon: None,
@@ -374,6 +378,7 @@ impl Vault {
             key,
             recovery,
             history: RefCell::default(),
+            history_session: None,
             saved_entries: RefCell::new(snapshot.0.clone()),
             entries: snapshot.0,
             folders: snapshot.1,
@@ -605,13 +610,18 @@ impl Vault {
             header.extend_from_slice(&slots.password);
             header.extend_from_slice(&slots.phrase);
         }
-        let pending_history = self.local_history_changes();
+        let (replaced, pending_history) =
+            self.coalesce_session_history(self.local_history_changes());
         let ciphertext = {
             let history = self.history.borrow();
+            let (kept, rest) = match replaced {
+                Some(index) => (&history[..index], &history[index + 1..]),
+                None => (history.as_slice(), &[][..]),
+            };
             format::encrypt(
                 ContentsRef {
                     entries: &self.entries,
-                    history: [&history, &pending_history],
+                    history: [kept, rest, &pending_history],
                     folders: &self.folders,
                     local_icon: self.local_icon.as_ref(),
                     profile: self.profile.as_ref(),
@@ -632,7 +642,13 @@ impl Vault {
         if let (Some(protection), Some(generation)) = (protection.as_mut(), generation) {
             protection.committed(generation, protection::digest_parts(&header, &ciphertext));
         }
-        self.history.borrow_mut().extend(pending_history);
+        {
+            let mut history = self.history.borrow_mut();
+            if let Some(index) = replaced {
+                history.remove(index);
+            }
+            history.extend(pending_history);
+        }
         *self.saved_entries.borrow_mut() = self.entries.clone();
         let confirmed = sync_dir(&self.path)
             .map_err(VaultError::from)
@@ -782,6 +798,7 @@ impl Header {
             key,
             recovery: self.recovery,
             history: RefCell::new(contents.history),
+            history_session: None,
             saved_entries: RefCell::new(contents.entries.clone()),
             entries: contents.entries,
             folders: contents.folders,

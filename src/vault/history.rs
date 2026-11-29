@@ -6,7 +6,71 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// One editor session over one record. Never serialized: the file keeps the
+/// same flat revision list, only with one revision per session.
+pub(super) struct HistorySession {
+    entry: String,
+    revision: String,
+}
+
 impl Vault {
+    /// Saves an editor draft. In a local vault the first save of `session`
+    /// adds a revision and later saves of the same record replace it, so
+    /// pauses while typing do not each keep an intermediate value. The file
+    /// is still written every time. Shared spaces are unchanged.
+    pub(crate) fn upsert_draft_entry(&mut self, entry: Entry, session: &str) -> Result<()> {
+        self.history_session = Some(HistorySession {
+            entry: entry.id.clone(),
+            revision: session.to_owned(),
+        });
+        let result = self.upsert_entry(entry);
+        self.history_session = None;
+        result
+    }
+
+    /// Returns the index of the session revision that `changes` replace.
+    /// The replacement keeps the value from before the session; a session
+    /// that ends where it started leaves no revision.
+    pub(super) fn coalesce_session_history(
+        &self,
+        mut changes: Vec<RecordChange>,
+    ) -> (Option<usize>, Vec<RecordChange>) {
+        let Some(session) = &self.history_session else {
+            return (None, changes);
+        };
+        let Some(position) = changes
+            .iter()
+            .position(|change| change.id == session.entry && change.action == "Put")
+        else {
+            return (None, changes);
+        };
+        let history = self.history.borrow();
+        // Only the latest revision of the record is replaced, so a change
+        // saved by anything else during the session is never folded in.
+        let latest = history
+            .iter()
+            .rposition(|change| change.id == session.entry)
+            .filter(|&index| history[index].revision == session.revision);
+        let Some(index) = latest else {
+            if !history
+                .iter()
+                .any(|change| change.revision == session.revision)
+            {
+                changes[position].revision.clone_from(&session.revision);
+            }
+            return (None, changes);
+        };
+        let started = &history[index];
+        let change = &mut changes[position];
+        change.revision.clone_from(&started.revision);
+        change.action.clone_from(&started.action);
+        change.before.clone_from(&started.before);
+        if change.before.len() <= 1 && change.before.first() == change.after.as_ref() {
+            changes.remove(position);
+        }
+        (Some(index), changes)
+    }
+
     pub(super) fn local_history_changes(&self) -> Vec<RecordChange> {
         if self.sync_state().is_some() {
             return Vec::new();

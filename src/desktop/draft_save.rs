@@ -34,6 +34,7 @@ type Reply = Result<WriteCompleted, WriterLost>;
 struct Job {
     vault: Vault,
     entry: Entry,
+    session: String,
     reply: SyncSender<WriteCompleted>,
 }
 
@@ -42,9 +43,10 @@ impl Job {
         let Self {
             mut vault,
             entry,
+            session,
             reply,
         } = self;
-        let result = vault.upsert_entry(entry);
+        let result = vault.upsert_draft_entry(entry, &session);
         let _ = reply.send(WriteCompleted { vault, result });
     }
 }
@@ -72,7 +74,7 @@ pub(super) struct DraftSaves {
 }
 
 impl DraftSaves {
-    fn submit(&mut self, vault: &mut Vault, entry: Entry) -> Result<(), String> {
+    fn submit(&mut self, vault: &mut Vault, entry: Entry, session: String) -> Result<(), String> {
         debug_assert!(matches!(self.state, WriteState::Idle));
         if self.writer.is_none() {
             self.writer = Some(
@@ -84,6 +86,7 @@ impl DraftSaves {
         let job = Job {
             vault: std::mem::replace(vault, snapshot),
             entry,
+            session,
             reply,
         };
         if let Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) =
@@ -208,7 +211,8 @@ impl Unlocked {
             draft.is_new = false;
             return Ok(());
         }
-        self.draft_saves.submit(&mut self.vault, entry)
+        let session = draft.history_session().to_owned();
+        self.draft_saves.submit(&mut self.vault, entry, session)
     }
 
     pub(super) fn try_save_reply(&self) -> Option<Reply> {

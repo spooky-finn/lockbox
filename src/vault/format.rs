@@ -187,7 +187,7 @@ pub(super) fn decrypt(data: &[u8], key: &Key) -> Option<Contents> {
 pub(super) struct ContentsRef<'a> {
     pub(super) entries: &'a [Entry],
     #[serde(serialize_with = "serialize_history")]
-    pub(super) history: [&'a [RecordChange]; 2],
+    pub(super) history: [&'a [RecordChange]; 3],
     #[serde(skip_serializing_if = "<[Folder]>::is_empty")]
     pub(super) folders: &'a [Folder],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -200,7 +200,7 @@ pub(super) struct ContentsRef<'a> {
 
 /// Existing and pending revisions retain one flat history array on disk.
 fn serialize_history<S: serde::Serializer>(
-    history: &[&[RecordChange]; 2],
+    history: &[&[RecordChange]; 3],
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     serializer.collect_seq(history.iter().flat_map(|chunk| chunk.iter()))

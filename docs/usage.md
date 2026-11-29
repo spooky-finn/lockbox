@@ -212,7 +212,12 @@ individual people sharing a passphrase.
 
 The record editor saves automatically after a short pause and preserves each saved
 revision, including changed fields, author and available time. Closing an unchanged
-editor or revealing a password does not create another revision.
+editor or revealing a password does not create another revision. In a local vault,
+one editing session keeps one revision: each pause still writes the file, but
+replaces that session's revision, so a value typed or pasted and then removed before
+closing the editor is not kept in history, and an editing session that ends where it
+began leaves no revision. In a shared vault every automatic save is still a separate
+signed change that other members receive.
 
 **Shared client compatibility:** update every participant before exchanging new
 timestamped revisions or setting a shared vault icon. Earlier clients reject the

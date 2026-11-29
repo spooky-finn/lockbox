@@ -94,6 +94,7 @@ impl Vault {
                 })
                 .collect(),
             history: Default::default(),
+            history_session: None,
             saved_entries: Default::default(),
             folders: self.folders.clone(),
             local_icon: None,
