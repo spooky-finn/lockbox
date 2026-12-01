@@ -3273,7 +3273,7 @@ dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "hkdf",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "hpke",
  "image",
  "kuchikiki",
