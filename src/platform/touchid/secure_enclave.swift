@@ -1,4 +1,4 @@
-// Keychain receives only an encrypted envelope. Decrypting requires an actual
+// Local storage receives only an encrypted envelope. Decrypting requires an actual
 // Secure Enclave key agreement with the current fingerprint set, not a UI check.
 import CryptoKit
 import Foundation

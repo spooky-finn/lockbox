@@ -82,7 +82,7 @@ fn native_enable_failures_keep_preferences_and_control_disabled() {
             "Could not enable Touch ID: Touch ID: fingerprint not recognized"
         } else {
             *fake.store_error.lock().unwrap() = Some("fixture unavailable".into());
-            "Could not enable Touch ID: keychain: fixture unavailable"
+            "Could not enable Touch ID: Touch ID storage: fixture unavailable"
         };
         let mut control = TouchId::default();
         control.set(&workspace.vault, &mut settings, fake.clone(), true);

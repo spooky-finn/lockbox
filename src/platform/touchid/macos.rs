@@ -1,16 +1,18 @@
-//! Secure Enclave biometric encryption; Keychain stores only sealed envelopes.
+//! Secure Enclave biometric encryption with locally stored sealed envelopes.
 
-use std::sync::mpsc;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
 
 use block2::RcBlock;
 use objc2::runtime::Bool;
 use objc2_foundation::{NSError, NSString};
 use objc2_local_authentication::{LAContext, LAPolicy};
-use security_framework::passwords::{
-    PasswordOptions, delete_generic_password_options, generic_password,
-    set_generic_password_options,
-};
-use security_framework_sys::base::errSecItemNotFound;
+use security_framework::passwords::{PasswordOptions, delete_generic_password_options};
 use zeroize::Zeroizing;
 
 use crate::platform::touchid::Biometrics;
@@ -18,9 +20,10 @@ use crate::platform::touchid::Biometrics;
 #[path = "secure_enclave.rs"]
 mod secure_enclave;
 
-const SERVICE: &str = "lockbox.touch-id.v3";
-const RETIRED_SERVICE: &str = "lockbox.touch-id.v2";
+const ENVELOPE_SERVICE: &str = "lockbox.touch-id.v3";
+const PROTECTED_SERVICE: &str = "lockbox.touch-id.v2";
 const LEGACY_SERVICE: &str = "lockbox";
+const MAX_ENVELOPE_BYTES: u64 = 65536;
 const POLICY: LAPolicy = LAPolicy::DeviceOwnerAuthenticationWithBiometrics;
 
 pub struct MacBiometrics;
@@ -86,14 +89,13 @@ impl Biometrics for MacBiometrics {
     }
 
     fn load(&self, account: &str, reason: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-        purge_legacy(account);
-        let envelope = match generic_password(envelope_options(account)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.code() == errSecItemNotFound => return Ok(None),
-            Err(error) => return Err(keychain_error(error)),
+        let path = envelope_path(account).map_err(|error| error.to_string())?;
+        let Some(envelope) = read_envelope(&path).map_err(|error| error.to_string())? else {
+            // An older build's login Keychain item can require the macOS
+            // password after every rebuild. A vault passphrase unlock reseals it.
+            return Ok(None);
         };
-        // Keychain returns only ciphertext. The enclave itself must authorize
-        // decryption with a fresh context, independent of evaluatePolicy.
+        // The enclave must authorize decryption with a fresh context.
         let context = fresh_context();
         unsafe { context.setLocalizedReason(&NSString::from_str(reason)) };
         secure_enclave::open(&envelope, account, &context)
@@ -103,21 +105,26 @@ impl Biometrics for MacBiometrics {
 
     fn store(&self, account: &str, data: &[u8]) -> Result<(), String> {
         purge_legacy(account);
+        let path = envelope_path(account).map_err(|error| error.to_string())?;
         let envelope = secure_enclave::seal(data, account).map_err(|error| error.to_string())?;
-        // Never pass the plaintext record to Keychain, even in unsigned builds.
-        set_generic_password_options(&envelope, envelope_options(account)).map_err(keychain_error)
+        write_envelope(&path, &envelope).map_err(|error| error.to_string())?;
+        let _ = delete_generic_password_options(old_envelope_options(account));
+        Ok(())
     }
 
     fn delete(&self, account: &str) {
         purge_legacy(account);
-        let _ = delete_if_present(envelope_options(account));
+        if let Ok(path) = envelope_path(account) {
+            let _ = fs::remove_file(path);
+            let _ = delete_generic_password_options(old_envelope_options(account));
+        }
     }
 }
 
 impl MacBiometrics {
     pub(super) fn new(touch_id_vaults: &[String]) -> Self {
         // Retire old unlock keys of every Touch ID vault, opened this run or not.
-        // Load/store/delete repeat this for the vault they touch.
+        // Store/delete repeat this for the vault they touch.
         for account in touch_id_vaults {
             purge_legacy(account);
         }
@@ -125,10 +132,70 @@ impl MacBiometrics {
     }
 }
 
-fn envelope_options(account: &str) -> PasswordOptions {
-    let mut options = PasswordOptions::new_generic_password(SERVICE, account);
-    // File-based Keychain works without provisioned entitlements. Biometric
-    // protection belongs to the enclave key, not this ciphertext container.
+fn envelope_path(account: &str) -> io::Result<PathBuf> {
+    // Vault::id() is a lowercase hex encoding of the 16-byte vault salt.
+    if account.len() != 32
+        || !account
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid vault identifier",
+        ));
+    }
+    let base = dirs::config_dir()
+        .ok_or_else(|| io::Error::other("missing application support directory"))?;
+    Ok(base
+        .join("lockbox")
+        .join("touch-id")
+        .join(format!("{account}.envelope")))
+}
+
+fn read_envelope(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid Touch ID envelope file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_ENVELOPE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_ENVELOPE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Touch ID envelope is too large",
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+fn write_envelope(path: &Path, envelope: &[u8]) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing Touch ID directory"))?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(envelope)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    File::open(directory)?.sync_all()
+}
+
+fn old_envelope_options(account: &str) -> PasswordOptions {
+    let mut options = PasswordOptions::new_generic_password(ENVELOPE_SERVICE, account);
     options.set_access_synchronized(Some(false));
     options
 }
@@ -138,7 +205,7 @@ fn envelope_options(account: &str) -> PasswordOptions {
 fn legacy_options(account: &str) -> [PasswordOptions; 2] {
     // Obsolete protected items go when the running build can access them;
     // unsigned builds cannot address this access group (-34018).
-    let mut retired = PasswordOptions::new_generic_password(RETIRED_SERVICE, account);
+    let mut retired = PasswordOptions::new_generic_password(PROTECTED_SERVICE, account);
     retired.use_protected_keychain();
     [
         PasswordOptions::new_generic_password(LEGACY_SERVICE, account),
@@ -158,18 +225,6 @@ fn purge_legacy(account: &str) {
     }
 }
 
-fn delete_if_present(options: PasswordOptions) -> Result<(), String> {
-    match delete_generic_password_options(options) {
-        Ok(()) => Ok(()),
-        Err(error) if error.code() == errSecItemNotFound => Ok(()),
-        Err(error) => Err(keychain_error(error)),
-    }
-}
-
-fn keychain_error(error: security_framework::base::Error) -> String {
-    error.to_string()
-}
-
 #[cfg(test)]
 #[allow(deprecated)] // Inspect the dictionaries passed to Security.framework.
 mod tests {
@@ -178,6 +233,47 @@ mod tests {
     use security_framework_sys::item::{
         kSecAttrAccount, kSecAttrService, kSecAttrSynchronizable, kSecUseDataProtectionKeychain,
     };
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    #[test]
+    fn sealed_envelopes_survive_reopening_the_store() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("touch-id");
+        let path = directory.join("test.envelope");
+
+        assert!(read_envelope(&path).unwrap().is_none());
+        write_envelope(&path, b"first sealed record").unwrap();
+        write_envelope(&path, b"replacement").unwrap();
+        assert_eq!(read_envelope(&path).unwrap().unwrap(), b"replacement");
+        assert_eq!(
+            fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+
+        fs::remove_file(&path).unwrap();
+        assert!(read_envelope(&path).unwrap().is_none());
+    }
+
+    #[test]
+    fn envelope_reads_reject_symlinks_and_oversized_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test.envelope");
+        let target = temp.path().join("target");
+        fs::write(&target, b"unrelated bytes").unwrap();
+        symlink(&target, &path).unwrap();
+        assert!(read_envelope(&path).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, vec![0; 65537]).unwrap();
+        assert!(read_envelope(&path).is_err());
+    }
 
     #[test]
     fn legacy_cleanup_targets_only_one_vault_in_only_the_old_services() {
@@ -192,7 +288,7 @@ mod tests {
         };
         let options = legacy_options("vault-a");
 
-        for (options, old) in options.iter().zip([LEGACY_SERVICE, RETIRED_SERVICE]) {
+        for (options, old) in options.iter().zip([LEGACY_SERVICE, PROTECTED_SERVICE]) {
             assert_eq!(
                 value(options, &service),
                 Some(CFString::from(old).into_CFType())
@@ -202,13 +298,13 @@ mod tests {
                 value(options, &account),
                 Some(CFString::from("vault-a").into_CFType())
             );
-            assert_ne!(old, SERVICE);
+            assert_ne!(old, ENVELOPE_SERVICE);
         }
     }
 
     #[test]
-    fn encrypted_envelopes_use_local_keychain_without_restricted_entitlements() {
-        let options = envelope_options("test-account");
+    fn old_envelope_cleanup_targets_the_local_keychain() {
+        let options = old_envelope_options("test-account");
         let protected = unsafe { CFString::wrap_under_get_rule(kSecUseDataProtectionKeychain) };
         assert!(!options.query.iter().any(|(key, _)| key == &protected));
         let sync = unsafe { CFString::wrap_under_get_rule(kSecAttrSynchronizable) };
@@ -240,28 +336,21 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "OS probe: requires Secure Enclave and enrolled Touch ID; creates one random encrypted Keychain item"]
-    fn keychain_refuses_to_release_key_without_biometric_interaction() {
-        let mut random = [0; 16];
-        getrandom::fill(&mut random).unwrap();
-        let account = format!("touch-id-probe-{:x?}", random);
-        struct Cleanup(String);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = delete_if_present(envelope_options(&self.0));
-            }
-        }
-        let _cleanup = Cleanup(account.clone());
-        let envelope = secure_enclave::seal(&[7; 32], &account).unwrap();
-        set_generic_password_options(&envelope, envelope_options(&account)).unwrap();
-        let stored = generic_password(envelope_options(&account)).unwrap();
+    #[ignore = "OS probe: requires Secure Enclave and enrolled Touch ID"]
+    fn stored_envelope_requires_biometric_interaction() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test.envelope");
+        let account = "touch-id-probe";
+        let envelope = secure_enclave::seal(&[7; 32], account).unwrap();
+        write_envelope(&path, &envelope).unwrap();
+        let stored = read_envelope(&path).unwrap().unwrap();
         assert_eq!(stored, envelope);
         assert!(!stored.windows(32).any(|bytes| bytes == [7; 32]));
         let context = unsafe { LAContext::new() };
         unsafe { context.setInteractionNotAllowed(true) };
         // A real enclave operation must fail authentication after reading the
         // ciphertext. Missing entitlements or malformed data do not prove gating.
-        let error = secure_enclave::open(&stored, &account, &context).unwrap_err();
+        let error = secure_enclave::open(&stored, account, &context).unwrap_err();
         assert_eq!(error.domain().to_string(), "com.apple.LocalAuthentication");
         assert_eq!(error.code(), -1004, "{error}"); // LAErrorNotInteractive
     }

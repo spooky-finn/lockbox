@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-/// In-memory Touch ID and keychain.
+/// In-memory Touch ID and unlock-record storage.
 pub(crate) struct FakeBiometrics {
     pub(crate) fingers: Mutex<Option<Vec<u8>>>,
     pub(crate) finger_matches: AtomicBool,
@@ -231,12 +231,10 @@ fn reading_storage_directly_requires_biometrics() {
 #[test]
 fn failed_secure_storage_does_not_enable_an_unprotected_key() {
     let fake = FakeBiometrics::default();
-    *fake.store_error.lock().unwrap() = Some("missing Keychain entitlement".into());
+    *fake.store_error.lock().unwrap() = Some("permission denied".into());
     assert_eq!(
         enable(&fake, "vault", &KEY, 0),
-        Err(TouchIdError::Keychain(
-            "missing Keychain entitlement".into()
-        ))
+        Err(TouchIdError::Storage("permission denied".into()))
     );
     assert!(fake.items.lock().unwrap().is_empty());
     assert_eq!(

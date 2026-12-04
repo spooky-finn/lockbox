@@ -67,6 +67,7 @@ objc2-local-authentication = "0.3"
 security-framework = { version = "3", features = ["OSX_10_15"] }
 core-foundation = "0.10"
 security-framework-sys = { version = "2.17", features = ["OSX_10_15"] }
+tempfile = "3"
 
 [patch.crates-io]
 # selectors 0.24 requires phf_generator 0.8 through phf_codegen. Use the

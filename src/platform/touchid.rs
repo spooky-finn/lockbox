@@ -1,7 +1,7 @@
 //! Touch ID unlock with Secure Enclave-enforced biometric access control.
 //!
 //! macOS encrypts the key with a Secure Enclave key bound to the currently
-//! enrolled fingerprints. Keychain stores only the encrypted envelope; neither
+//! enrolled fingerprints. Local storage holds only the encrypted envelope; neither
 //! signing entitlements nor an unprotected vault-key fallback are needed.
 
 use crate::sync::identity::Key;
@@ -30,11 +30,11 @@ pub enum TouchIdError {
     Expired,
     #[error("system fingerprints have changed — enter the passphrase")]
     FingersChanged,
-    #[error("keychain: {0}")]
-    Keychain(String),
+    #[error("Touch ID storage: {0}")]
+    Storage(String),
 }
 
-/// Touch ID and keychain access; tests substitute an in-memory fake.
+/// Touch ID and unlock-record storage; tests substitute an in-memory fake.
 pub trait Biometrics: Send + Sync {
     /// Opaque value that changes when fingers are added or removed;
     /// `None` when Touch ID is unavailable.
@@ -48,7 +48,7 @@ pub trait Biometrics: Send + Sync {
     fn delete(&self, account: &str);
 }
 
-/// Keychain item: key, when the password was last typed, and the finger set.
+/// Unlock record: key, when the password was last typed, and the finger set.
 struct Record {
     key: Zeroizing<Key>,
     saved_at: u64,
@@ -131,7 +131,7 @@ pub fn expired(saved_at: u64, now: u64) -> bool {
 }
 
 /// Deletes a key whose recorded saving time has expired, without a finger
-/// prompt, so it does not wait in the Keychain for the next Touch ID attempt.
+/// prompt, so it does not wait on disk for the next Touch ID attempt.
 /// `saved_at` comes from the preferences; without it nothing is deleted and
 /// `unlock` checks the time stored inside the key. Returns whether it deleted.
 pub fn retire_expired(
@@ -206,7 +206,7 @@ fn save(
     };
     biometrics
         .store(vault_id, &record.encode())
-        .map_err(TouchIdError::Keychain)
+        .map_err(TouchIdError::Storage)
 }
 
 /// Touch ID of this computer, or a stand-in that reports it as unavailable.

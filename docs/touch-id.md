@@ -21,10 +21,11 @@ fingerprint; an earlier application-level authentication check cannot authorize 
 Every read uses a fresh `LAContext`. Cancellation and authentication errors release
 no vault key. There is no device-password or software-only decryption fallback.
 
-The file-based login Keychain stores the opaque enclave representation, ephemeral
-public key, and ciphertext under `lockbox.touch-id.v3`, with synchronization
-disabled. It never receives the plaintext vault unlock record. Storing ciphertext
-here avoids the provisioned entitlements required by the data protection Keychain.
+Lockbox stores the opaque enclave representation, ephemeral public key, and
+ciphertext in a private file per vault under
+`~/Library/Application Support/lockbox/touch-id`. Each write atomically replaces
+the file. Reading the envelope does not depend on the code signature of the
+build that wrote it.
 The enclave's encrypted representation is device-bound, rather than bound to an
 app signing identity: another process that obtains the envelope can request
 authentication on the same Mac, but still needs a fingerprint to decrypt it.
@@ -47,33 +48,34 @@ retains its independent password encryption.
 Startup deletes the legacy generic-password items with service `lockbox` whose
 account is a vault with Touch ID turned on; reads, writes, and disabling do the
 same for their vault. Secrets are never read, and other accounts of that service
-are left alone. Cleanup is best effort: a failure never blocks the current
-`lockbox.touch-id.v3` envelope, which cleanup never deletes.
-The separate `lockbox.profile-witness.v1` service is unaffected.
+are left alone. Cleanup is best effort. The separate
+`lockbox.profile-witness.v1` service keeps its own Keychain integration.
 
 Obsolete `lockbox.touch-id.v2` data protection Keychain items of the same vaults
 are also deleted when the running build has access. Unsigned builds cannot delete
 those already protected items; they never read them.
-After upgrading, unlock each vault with its passphrase to create a new
-encrypted envelope if Touch ID was enabled. Migration cannot revoke keys an
-attacker copied from older unprotected storage.
+After upgrading from a version that stored envelopes in the login Keychain,
+unlock each Touch ID-enabled vault once with its passphrase. This generates the
+local file and lets Lockbox attempt to delete the old `lockbox.touch-id.v3`
+item without reading it. macOS may deny deletion if the item belongs to an
+older build. Migration cannot revoke keys copied from older storage.
 
 ## Validation
 
 `cargo test --locked --lib touchid` checks workflow failure paths,
-Keychain query configuration, and malformed or unsupported envelopes without
+private file storage, legacy cleanup queries, and malformed or unsupported envelopes without
 accessing the user's Keychain or requiring hardware authentication.
 
-The ignored `keychain_refuses_to_release_key_without_biometric_interaction` test
+The ignored `stored_envelope_requires_biometric_interaction` test
 requires a Secure Enclave and enrolled Touch ID. It creates one random encrypted
-Keychain item, confirms the stored bytes are the envelope, and attempts real
+envelope in a temporary directory, confirms the stored bytes are the envelope, and attempts real
 enclave decryption with interaction disabled. Only the LocalAuthentication
 `notInteractive` error counts as proof of biometric enforcement. Missing signing
-entitlements, missing items, and malformed envelopes fail the probe. The item is
+entitlements, missing files, and malformed envelopes fail the probe. The file is
 removed afterward. No signing setup is required:
 
 ```sh
-cargo test --locked --lib keychain_refuses_to_release_key_without_biometric_interaction -- --ignored
+cargo test --locked --lib stored_envelope_requires_biometric_interaction -- --ignored
 ```
 
 Before release, also verify successful biometric unlock, cancellation, disabling
