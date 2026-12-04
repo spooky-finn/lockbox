@@ -1,19 +1,21 @@
-//! The editor can read committed search metadata while the writer owns the vault.
+//! Read-only desktop views while the worker owns the live vault.
 
 use crate::{
     records::entry::Entry,
     sync::{identity::Key, protocol::SpaceIcon},
     vault::{ProfileSummary, Result, Vault, VaultError, anchor},
 };
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
-/// Search and public status while the writer owns the actual vault. No keys,
-/// journal, record secrets, attachments, or leases are copied into the view.
+/// Public status while the worker owns the actual vault. No keys,
+/// journal, or leases are copied into the view.
 pub(super) struct EditorView {
     profile: Option<EditorMetadata>,
     signing_error: Option<anchor::Error>,
     pending_uploads: Option<usize>,
     has_certificate: bool,
+    review_revision: Option<u64>,
     pub(super) icon: Option<SpaceIcon>,
 }
 
@@ -24,6 +26,10 @@ impl EditorView {
 
     pub(super) fn signing_error(&self) -> Option<anchor::Error> {
         self.signing_error
+    }
+
+    pub(super) fn review_revision(&self) -> Option<u64> {
+        self.review_revision
     }
 }
 
@@ -71,6 +77,29 @@ impl Vault {
     /// The UI sees the last committed records while the actual vault is on
     /// the writer. This value cannot save, enroll a signer, or acquire a lease.
     pub(crate) fn editor_snapshot(&self) -> Self {
+        let entries = self
+            .entries
+            .iter()
+            .map(|entry| {
+                let mut row = Entry::default();
+                row.id.clone_from(&entry.id);
+                row.title.clone_from(&entry.title);
+                row.username.clone_from(&entry.username);
+                row.url.clone_from(&entry.url);
+                row.folder_id.clone_from(&entry.folder_id);
+                row
+            })
+            .collect();
+        self.snapshot(Arc::new(entries))
+    }
+
+    /// Share the last committed records for the duration of an incoming
+    /// sync commit. Starting an edit still works while the writer owns the vault.
+    pub(crate) fn sync_snapshot(&self) -> Self {
+        self.snapshot(self.entries.clone())
+    }
+
+    fn snapshot(&self, entries: Arc<Vec<Entry>>) -> Self {
         Self {
             records_revision: self.records_revision,
             journal_check: Default::default(),
@@ -80,19 +109,7 @@ impl Vault {
             check: self.check,
             key: Zeroizing::new([0; 32]),
             recovery: None,
-            entries: self
-                .entries
-                .iter()
-                .map(|entry| {
-                    let mut row = Entry::default();
-                    row.id.clone_from(&entry.id);
-                    row.title.clone_from(&entry.title);
-                    row.username.clone_from(&entry.username);
-                    row.url.clone_from(&entry.url);
-                    row.folder_id.clone_from(&entry.folder_id);
-                    row
-                })
-                .collect(),
+            entries,
             history: Default::default(),
             history_session: None,
             saved_entries: Default::default(),
@@ -105,6 +122,7 @@ impl Vault {
                 signing_error: self.signing_error(),
                 pending_uploads: self.pending_uploads(),
                 has_certificate: self.has_device_certificate(),
+                review_revision: self.review_revision(),
                 icon: self.icon().cloned(),
             }),
             _profile_lock: None,

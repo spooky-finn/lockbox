@@ -65,7 +65,7 @@ fn sample_entry() -> Entry {
 fn new_vault(dir: &tempfile::TempDir) -> (PathBuf, Vault) {
     let path = dir.path().join("test.lbx");
     let mut vault = Vault::create(&path, &password("master"), FAST).unwrap();
-    vault.entries.push(sample_entry());
+    vault.entries_mut().push(sample_entry());
     vault.save().unwrap();
     (path, vault)
 }
@@ -86,6 +86,34 @@ fn saved_entries_open_unchanged() {
     let opened = Vault::open(&path, &password("master")).unwrap();
     assert_eq!(opened.entries, expected);
     assert_eq!(opened.kdf, FAST);
+}
+
+#[test]
+fn sync_snapshot_preserves_the_displayed_entry_without_copying_attachment_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut vault) = new_vault(&dir);
+    let folder = Folder::new("Shared display folder".into(), None);
+    vault.save_folder(folder.clone()).unwrap();
+    let mut entry = vault.entries()[0].clone();
+    entry.folder_id = Some(folder.id.clone());
+    entry
+        .add_attachment("fixture".into(), vec![1; 1024])
+        .unwrap();
+    vault.upsert_entry(entry.clone()).unwrap();
+
+    let snapshot = vault.sync_snapshot();
+    assert_eq!(snapshot.entries()[0], entry);
+    assert!(std::ptr::eq(&snapshot.entries()[0], &vault.entries()[0]));
+    assert!(std::ptr::eq(&snapshot.folders()[0], &vault.folders()[0]));
+    assert!(matches!(snapshot.save(), Err(VaultError::ProfileInUse)));
+
+    entry.title = "Changed on the writer".into();
+    vault.upsert_entry(entry).unwrap();
+    assert_eq!(snapshot.entries()[0].title, "GitLab");
+    assert_eq!(vault.entries()[0].title, "Changed on the writer");
+
+    drop(vault);
+    assert!(Vault::open(path, &password("master")).is_ok());
 }
 
 #[test]
@@ -162,7 +190,7 @@ fn vaults_written_before_folders_open_without_migration() {
 fn saved_bytes_match_the_plain_serde_json_encoding() {
     let dir = tempfile::tempdir().unwrap();
     let (path, mut vault) = new_vault(&dir);
-    vault.entries[0].notes = "fictional note 雪🗝\n\"\\ ".repeat(512);
+    vault.entries_mut()[0].notes = "fictional note 雪🗝\n\"\\ ".repeat(512);
     vault.save().unwrap();
     let data = fs::read(&path).unwrap();
     let (header, ciphertext) = data.split_at(Header::parse(&data).unwrap().len());
@@ -352,7 +380,7 @@ fn every_save_uses_a_new_nonce() {
 fn previous_version_is_kept_as_backup() {
     let dir = tempfile::tempdir().unwrap();
     let (path, mut vault) = new_vault(&dir);
-    vault.entries.clear();
+    vault.entries_mut().clear();
     vault.save().unwrap();
     let backup = Vault::open(sibling(&path, "bak"), &password("master")).unwrap();
     assert_eq!(backup.entries.len(), 1);
@@ -516,7 +544,7 @@ fn attachments_are_encrypted_locally_and_survive_reopen_and_removal() {
     let dir = tempfile::tempdir().unwrap();
     let (path, mut vault) = new_vault(&dir);
     let contents = b"private attachment contents \x00\xff";
-    vault.entries[0]
+    vault.entries_mut()[0]
         .add_attachment("private-document.bin".into(), contents.to_vec())
         .unwrap();
     vault.save().unwrap();
@@ -531,7 +559,7 @@ fn attachments_are_encrypted_locally_and_survive_reopen_and_removal() {
     drop(vault);
     let mut vault = Vault::open(&path, &password("master")).unwrap();
     assert_eq!(vault.entries[0].attachments[0].data, contents);
-    vault.entries[0].attachments.clear();
+    vault.entries_mut()[0].attachments.clear();
     vault.save().unwrap();
     drop(vault);
     assert!(
@@ -546,13 +574,13 @@ fn history_and_trash_survive_reopen_and_restore_full_record() {
     let dir = tempfile::tempdir().unwrap();
     let (path, mut vault) = new_vault(&dir);
     let original = vault.entries[0].clone();
-    vault.entries[0].password = "changed fictional password".into();
-    vault.entries[0]
+    vault.entries_mut()[0].password = "changed fictional password".into();
+    vault.entries_mut()[0]
         .add_attachment("example.txt".into(), b"fictional file".to_vec())
         .unwrap();
     vault.save_changes().unwrap();
     let updated = vault.entries[0].clone();
-    vault.entries.clear();
+    vault.entries_mut().clear();
     vault.save_changes().unwrap();
     drop(vault);
     let mut vault = Vault::open(&path, &password("master")).unwrap();
@@ -563,10 +591,10 @@ fn history_and_trash_survive_reopen_and_restore_full_record() {
     assert_eq!(vault.trash().unwrap(), vec![updated.clone()]);
     vault.restore_record(&updated.id).unwrap();
     assert!(vault.trash().unwrap().is_empty());
-    assert_eq!(vault.entries, vec![updated.clone()]);
+    assert_eq!(vault.entries(), std::slice::from_ref(&updated));
     drop(vault);
     let vault = Vault::open(&path, &password("master")).unwrap();
-    assert_eq!(vault.entries, vec![updated]);
+    assert_eq!(vault.entries(), &[updated]);
     assert_eq!(vault.record_history().unwrap()[3].action, "Restore");
     let encrypted = fs::read(path).unwrap();
     assert!(
@@ -582,8 +610,8 @@ fn failed_save_does_not_append_history_or_lose_trash() {
     let (path, mut vault) = new_vault(&dir);
     let folder = Folder::new("Removed folder".into(), None);
     vault.save_folder(folder.clone()).unwrap();
-    vault.entries[0].folder_id = Some(folder.id.clone());
-    vault.entries[0]
+    vault.entries_mut()[0].folder_id = Some(folder.id.clone());
+    vault.entries_mut()[0]
         .add_attachment("restore.bin".into(), vec![0, 255, 42])
         .unwrap();
     let mut other = sample_entry();
@@ -593,7 +621,7 @@ fn failed_save_does_not_append_history_or_lose_trash() {
         .unwrap();
     vault.upsert_entry(other.clone()).unwrap();
     let mut entry = vault.entries[0].clone();
-    vault.entries.clear();
+    vault.entries_mut().clear();
     vault.save_changes().unwrap();
     vault.delete_folder(&folder.id).unwrap();
     let count = vault.record_history().unwrap().len();
@@ -650,7 +678,7 @@ fn a_local_vault_cannot_be_open_twice() {
         Vault::read_records(&path, &password("master"))
             .unwrap()
             .entries,
-        vault.entries
+        vault.entries()
     );
     drop(vault);
     assert!(Vault::open(&path, &password("master")).is_ok());
@@ -670,7 +698,7 @@ fn saving_a_symlinked_vault_keeps_the_link_and_the_lock() {
     let mut vault = Vault::open(&link, &password("master")).unwrap();
     let mut entry = sample_entry();
     entry.title = "Saved through the link".into();
-    vault.entries.push(entry.clone());
+    vault.entries_mut().push(entry.clone());
     vault.save().unwrap();
 
     assert_eq!(fs::read_link(&link).unwrap(), target);

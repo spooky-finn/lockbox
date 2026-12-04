@@ -146,7 +146,8 @@ impl KdfParams {
     }
 }
 
-/// An unlocked vault. The derived key and all entries are wiped when it is dropped.
+/// An unlocked vault. The derived key is wiped when it is dropped. Records
+/// are wiped when the writer and its last display snapshot release them.
 pub struct Vault {
     // In-memory invalidation only; never serialized or used for commit ordering.
     records_revision: u64,
@@ -157,13 +158,13 @@ pub struct Vault {
     check: [u8; CHECK_LEN],
     key: Zeroizing<Key>,
     recovery: Option<recovery::RecoverySlots>,
-    pub(in crate::vault) entries: Vec<Entry>,
+    pub(in crate::vault) entries: Arc<Vec<Entry>>,
     history: RefCell<Vec<crate::records::history::RecordChange>>,
     /// In memory only: the editor session whose local revision later saves
     /// of the same record replace instead of appending another one.
     history_session: Option<history::HistorySession>,
-    saved_entries: RefCell<Vec<Entry>>,
-    pub(in crate::vault) folders: Vec<Folder>,
+    saved_entries: RefCell<Arc<Vec<Entry>>>,
+    pub(in crate::vault) folders: Arc<Vec<Folder>>,
     local_icon: Option<crate::sync::protocol::SpaceIcon>,
     profile: VersionedProfile,
     pending_exchange: Option<exchange::PendingExchange>,
@@ -185,7 +186,10 @@ mod exchange;
 mod file;
 mod format;
 
-use file::{lock_profile, sync_dir};
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use file::desktop_file_process;
+use file::lock_profile;
 #[cfg(test)]
 use format::HEADER_LEN;
 use format::{
@@ -278,11 +282,11 @@ impl Vault {
             check,
             key,
             recovery,
-            entries: Vec::new(),
+            entries: Default::default(),
             history: RefCell::default(),
             history_session: None,
             saved_entries: RefCell::default(),
-            folders: Vec::new(),
+            folders: Default::default(),
             local_icon: None,
             profile: None.into(),
             pending_exchange: None,
@@ -370,6 +374,7 @@ impl Vault {
             None
         };
 
+        let entries = Arc::new(snapshot.0);
         let vault = Self {
             records_revision: 0,
             journal_check: Default::default(),
@@ -381,9 +386,9 @@ impl Vault {
             recovery,
             history: RefCell::default(),
             history_session: None,
-            saved_entries: RefCell::new(snapshot.0.clone()),
-            entries: snapshot.0,
-            folders: snapshot.1,
+            saved_entries: RefCell::new(entries.clone()),
+            entries,
+            folders: Arc::new(snapshot.1),
             local_icon: None,
             profile: Some(profile).into(),
             pending_exchange: None,
@@ -474,6 +479,7 @@ impl Vault {
                 generation,
                 digest,
                 &vault.path,
+                vault._profile_lock.as_ref(),
             )?));
         }
 
@@ -559,7 +565,7 @@ impl Vault {
     /// disk and must be kept, or the next save would silently revert it.
     pub(super) fn write_file(&self, create_new: bool) -> Result<Result<()>> {
         self.ensure_not_display_snapshot()?;
-        for entry in &self.entries {
+        for entry in self.entries.iter() {
             entry
                 .validate_attachments()
                 .map_err(|_| VaultError::Corrupted)?;
@@ -589,7 +595,7 @@ impl Vault {
                 protection
                     .as_mut()
                     .ok_or(anchor::Error::Legacy)?
-                    .prepare_save(&self.path)?,
+                    .prepare_save(&self.path, self._profile_lock.as_ref())?,
             )
         } else if self.profile.as_ref().is_some_and(|p| p.sync.is_some()) {
             return Err(anchor::Error::Legacy.into());
@@ -635,11 +641,13 @@ impl Vault {
             )
         };
 
-        if create_new {
-            file::create(&self.path, &header, &ciphertext)?;
-        } else {
-            file::replace(&self.path, &header, &ciphertext)?;
-        }
+        file::persist(
+            &self.path,
+            &header,
+            &ciphertext,
+            create_new,
+            self._profile_lock.as_ref(),
+        )?;
 
         if let (Some(protection), Some(generation)) = (protection.as_mut(), generation) {
             protection.committed(generation, protection::digest_parts(&header, &ciphertext));
@@ -652,10 +660,12 @@ impl Vault {
             history.extend(pending_history);
         }
         *self.saved_entries.borrow_mut() = self.entries.clone();
-        let confirmed = sync_dir(&self.path)
+        let confirmed = file::sync_vault_dir(&self.path, self._profile_lock.as_ref())
             .map_err(VaultError::from)
             .and_then(|()| match protection.as_mut() {
-                Some(protection) => Ok(protection.ensure_ready(&self.path)?),
+                Some(protection) => {
+                    Ok(protection.ensure_ready(&self.path, self._profile_lock.as_ref())?)
+                }
                 None => Ok(()),
             });
 
@@ -700,7 +710,7 @@ impl Vault {
             .as_ref()
             .ok_or(anchor::Error::Legacy)?
             .borrow_mut()
-            .ensure_ready(&self.path)?;
+            .ensure_ready(&self.path, self._profile_lock.as_ref())?;
         Ok(())
     }
 
@@ -710,7 +720,7 @@ impl Vault {
             .as_ref()
             .ok_or(anchor::Error::Legacy)?
             .borrow_mut()
-            .prepare_save(&self.path)?;
+            .prepare_save(&self.path, self._profile_lock.as_ref())?;
         Ok(())
     }
 
@@ -721,25 +731,22 @@ impl Vault {
     /// Remove encrypted files while the open vault still holds its writer lease.
     pub(crate) fn delete_local_files(&self) -> Result<Option<io::Error>> {
         self.ensure_not_display_snapshot()?;
-        if self.profile.as_ref().is_some() || self._profile_lock.is_none() {
+        if self.profile.as_ref().is_some() {
             return Err(VaultError::DeleteRequiresLocalVault);
         }
+        let lease = self
+            ._profile_lock
+            .as_ref()
+            .ok_or(VaultError::DeleteRequiresLocalVault)?;
         if !std::fs::symlink_metadata(&self.path)?.is_file()
             || Self::peek_id(&self.path)? != self.id()
         {
             return Err(VaultError::NotAVault);
         }
 
-        for suffix in ["tmp", "bak.tmp", "bak"] {
-            match std::fs::remove_file(file::sibling(&self.path, suffix)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        std::fs::remove_file(&self.path)?;
+        file::delete_vault(&self.path, lease)?;
         crate::browser::index::forget(&self.id());
-        Ok(sync_dir(&self.path).err())
+        Ok(file::sync_vault_dir(&self.path, Some(lease)).err())
     }
 
     /// Rename an open local vault without rewriting its ciphertext or keys.
@@ -773,11 +780,15 @@ impl Vault {
         if destination == self.path {
             return Ok(None);
         }
-        if let Some(lease) = file::rename_vault(&self.path, &destination)? {
+        let source_lease = self
+            ._profile_lock
+            .as_ref()
+            .ok_or(VaultError::ProfileInUse)?;
+        if let Some(lease) = file::rename_vault(&self.path, &destination, source_lease)? {
             self._profile_lock = Some(lease);
         }
         self.path = destination;
-        Ok(sync_dir(&self.path).err())
+        Ok(file::sync_vault_dir(&self.path, self._profile_lock.as_ref()).err())
     }
 }
 
@@ -790,6 +801,7 @@ impl Header {
         profile_lock: Option<crate::vault::lease::ExclusiveFile>,
         witnesses: Arc<dyn WitnessStore>,
     ) -> Vault {
+        let entries = Arc::new(contents.entries);
         Vault {
             records_revision: 0,
             journal_check: Default::default(),
@@ -801,9 +813,9 @@ impl Header {
             recovery: self.recovery,
             history: RefCell::new(contents.history),
             history_session: None,
-            saved_entries: RefCell::new(contents.entries.clone()),
-            entries: contents.entries,
-            folders: contents.folders,
+            saved_entries: RefCell::new(entries.clone()),
+            entries,
+            folders: Arc::new(contents.folders),
             local_icon: contents.local_icon,
             profile: contents.profile.into(),
             pending_exchange: None,

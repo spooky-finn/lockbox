@@ -39,6 +39,14 @@ fn tree_drops_persist_entry_and_folder_moves_and_reveal_the_destination() {
             let Screen::Unlocked(u) = &*state.peek() else {
                 panic!("locked")
             };
+            assert!(u.saving_draft());
+            assert!(u.selected_entry().unwrap().folder_id.is_none());
+        }
+        crate::desktop::view_test_support::finish_save(state);
+        {
+            let Screen::Unlocked(u) = &*state.peek() else {
+                panic!("locked")
+            };
             let entry = &reopen(u).entries[0];
             assert_eq!(entry.id, id);
             assert_eq!(entry.password, "private-test-password");
@@ -48,7 +56,9 @@ fn tree_drops_persist_entry_and_folder_moves_and_reveal_the_destination() {
         }
 
         move_in_vault(state, tree_drop("folder", &source.id, Some(&target.id)));
+        crate::desktop::view_test_support::finish_save(state);
         move_in_vault(state, tree_drop("entry", &id, None));
+        crate::desktop::view_test_support::finish_save(state);
         let Screen::Unlocked(u) = &*state.peek() else {
             panic!("locked")
         };
@@ -89,6 +99,7 @@ fn tree_drops_reject_cycles_and_leave_an_open_draft_alone() {
             u.vault.save_folder(child.clone()).unwrap();
         });
         move_in_vault(state, tree_drop("folder", &parent.id, Some(&child.id)));
+        crate::desktop::view_test_support::finish_save(state);
         edit_unlocked(state, |u| {
             assert!(u.vault.folders()[0].parent_id.is_none());
             assert!(

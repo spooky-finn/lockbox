@@ -19,7 +19,12 @@ use crate::{
     },
 };
 use dioxus::{html::InteractionLocation, prelude::*};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::oneshot;
 
 const MENU_ACTION_ID: &str = "move-records-menu-action";
 const CONTINUE_ID: &str = "move-records-continue";
@@ -44,57 +49,71 @@ pub(crate) fn move_in_vault(state: Session, action: TreeDrop) {
     edit_unlocked(state, |workspace| {
         if workspace.page == Page::Vault
             && can_move(workspace)
-            && let Err(error) = reparent(workspace, action)
+            && let Err(error) = workspace
+                .request_vault_result(move |vault| reparent(vault, action), finish_reparent)
         {
             workspace.error = Some(format!("Could not save: {error}"));
         }
     });
 }
 
-fn reparent(workspace: &mut Unlocked, TreeDrop { item, parent }: TreeDrop) -> vault::Result<()> {
-    let vault = &mut workspace.vault;
-    if let Some(parent) = &parent
+fn reparent(vault: &mut vault::Vault, action: TreeDrop) -> vault::Result<Option<TreeDrop>> {
+    let TreeDrop { item, parent } = &action;
+    if let Some(parent) = parent
         && !vault.folders().iter().any(|folder| &folder.id == parent)
     {
-        return Ok(());
+        return Ok(None);
     }
 
     match item {
         MoveItem::Entry(id) => {
-            let Some(entry) = vault.entries().iter().find(|entry| entry.id == id) else {
-                return Ok(());
+            let Some(entry) = vault.entries().iter().find(|entry| &entry.id == id) else {
+                return Ok(None);
             };
-            if entry.folder_id == parent {
-                return Ok(());
+            if &entry.folder_id == parent {
+                return Ok(None);
             }
             let mut entry = entry.clone();
-            entry.folder_id.clone_from(&parent);
+            entry.folder_id.clone_from(parent);
             vault.upsert_entry(entry)?;
-            if workspace.selected.as_ref() == Some(&id) {
-                workspace.directories.selected.clone_from(&parent);
-            }
         }
         MoveItem::Folder(id) => {
-            let Some(folder) = vault.folders().iter().find(|folder| folder.id == id) else {
-                return Ok(());
+            let Some(folder) = vault.folders().iter().find(|folder| &folder.id == id) else {
+                return Ok(None);
             };
-            if folder.parent_id == parent {
-                return Ok(());
+            if &folder.parent_id == parent {
+                return Ok(None);
             }
             let mut folder = folder.clone();
-            folder.parent_id.clone_from(&parent);
+            folder.parent_id.clone_from(parent);
             vault.save_folder(folder)?;
         }
     }
+    Ok(Some(action))
+}
+
+fn finish_reparent(workspace: &mut Unlocked, result: vault::Result<Option<TreeDrop>>) {
+    let TreeDrop { item, parent } = match result {
+        Ok(Some(action)) => action,
+        Ok(None) => return,
+        Err(error) => {
+            workspace.error = Some(format!("Could not save: {error}"));
+            return;
+        }
+    };
+    if let MoveItem::Entry(id) = &item
+        && workspace.selected.as_ref() == Some(id)
+    {
+        workspace.directories.selected.clone_from(&parent);
+    }
 
     if let Some(parent) = parent {
-        for folder in Hierarchy::new(vault.folders()).lineage(&parent) {
+        for folder in Hierarchy::new(workspace.vault.folders()).lineage(&parent) {
             workspace.directories.collapsed.remove(&folder.id);
         }
     }
     workspace.sync.saved();
     workspace.error = None;
-    Ok(())
 }
 
 #[derive(Clone)]
@@ -330,6 +349,7 @@ fn MoveDialog(selection: Selection, onclose: EventHandler<Outcome>) -> Element {
     let mut destination = use_signal(String::new);
     let pending = use_signal(|| None::<Move>);
     let mut error = use_signal(|| None::<String>);
+    let mut moving = use_signal(|| false);
 
     let screen = state.read();
     let Screen::Unlocked(source) = &*screen else {
@@ -383,16 +403,23 @@ fn MoveDialog(selection: Selection, onclose: EventHandler<Outcome>) -> Element {
         .cloned();
     let retry = pending.read().is_some();
     let on_cancel = move || {
-        onclose.call(if retry {
-            Outcome::Interrupted
-        } else {
-            Outcome::Cancelled
-        })
+        if !*moving.peek() {
+            onclose.call(if retry {
+                Outcome::Interrupted
+            } else {
+                Outcome::Cancelled
+            });
+        }
+    };
+    let moving_label = if language == crate::settings::language::Language::Russian {
+        "Перемещение…"
+    } else {
+        "Moving records…"
     };
 
     rsx! {
         dialog { id: "move-records-dialog", class: "entry-trash-dialog move-records-dialog",
-            aria_labelledby: "move-records-title",
+            aria_labelledby: "move-records-title", aria_busy: moving().to_string(),
             onmounted: move |_| {
                 let _ = document::eval("document.getElementById('move-records-dialog')?.showModal()");
             },
@@ -403,14 +430,14 @@ fn MoveDialog(selection: Selection, onclose: EventHandler<Outcome>) -> Element {
             },
             h2 { id: "move-records-title", {language.text(Text::MoveToAnotherVault)} }
             label { r#for: DESTINATION_ID, {language.text(Text::MoveDestination)} }
-            select { id: DESTINATION_ID, value: destination_key, disabled: retry,
+            select { id: DESTINATION_ID, value: destination_key, disabled: retry || moving(),
                 onchange: move |event| destination.set(event.value()),
                 option { value: "", {language.text(Text::MoveChooseSpace)} }
                 for target in &destinations {
                     option { key: "{target.key}", value: "{target.key}", disabled: !target.ready, "{target.title}" }
                 }
             }
-            if !destinations.iter().any(|target| target.ready) {
+            if !moving() && !destinations.iter().any(|target| target.ready) {
                 p { class: "muted", {language.text(Text::MoveOpenSpace)} }
             }
             if target.as_ref().is_some_and(|target| target.shared) {
@@ -423,23 +450,51 @@ fn MoveDialog(selection: Selection, onclose: EventHandler<Outcome>) -> Element {
                 p { class: "muted", {language.text(Text::MoveRetryHint)} }
             }
             div { class: "actions",
-                button { r#type: "button", onclick: move |_| on_cancel(),
+                button { r#type: "button", disabled: moving(), onclick: move |_| on_cancel(),
                     {language.text(Text::Cancel)}
                 }
                 button { id: SUBMIT_ID, class: "primary", r#type: "button",
-                    disabled: target.is_none() || !can_move(source) || selection.is_empty(),
+                    disabled: moving() || target.is_none() || !can_move(source) || selection.is_empty(),
                     onclick: move |_| {
+                        if *moving.peek() { return; }
                         let Some(target) = &target else { return };
-                        match move_between(state, target, &source_version, &selection, pending) {
-                            Ok(()) => onclose.call(Outcome::Moved(language.format(Text::MoveComplete, &[&target.title]))),
+                        let mut pending = pending;
+                        let transfer = {
+                            let mut reviewed = pending.write();
+                            move_between(state, target, &source_version, &selection, &mut reviewed)
+                        };
+                        match transfer {
+                            Ok(done) => {
+                                let notice = language.format(Text::MoveComplete, &[&target.title]);
+                                moving.set(true);
+                                error.set(None);
+                                spawn(async move {
+                                    let result = done.await;
+                                    moving.set(false);
+                                    match result {
+                                        Ok(MoveCompletion { result: Ok(()), .. }) => onclose.call(Outcome::Moved(notice)),
+                                        Ok(MoveCompletion { retry, result: Err(message) }) => {
+                                            pending.set(retry);
+                                            error.set(Some(message));
+                                        }
+                                        Err(_) => onclose.call(Outcome::Interrupted),
+                                    }
+                                });
+                            }
                             Err(message) => error.set(Some(message)),
                         }
                     },
-                    {language.text(if retry { Text::MoveRetry } else { Text::MoveConfirm })}
+                    if moving() { "{moving_label}" }
+                    else { {language.text(if retry { Text::MoveRetry } else { Text::MoveConfirm })} }
                 }
             }
         }
     }
+}
+
+struct MoveCompletion {
+    retry: Option<Move>,
+    result: Result<(), String>,
 }
 
 fn move_between(
@@ -447,8 +502,8 @@ fn move_between(
     target: &Destination,
     source_version: &(String, u64),
     selection: &Selection,
-    mut pending: Signal<Option<Move>>,
-) -> Result<(), String> {
+    pending: &mut Option<Move>,
+) -> Result<oneshot::Receiver<MoveCompletion>, String> {
     let unavailable = || "Both spaces must be unlocked and ready to edit".to_owned();
     let mut target_session = target.session;
     if state == target_session {
@@ -469,20 +524,60 @@ fn move_between(
         return Err(unavailable());
     }
 
-    let mut plan = pending.write();
-    if plan.is_none() {
-        if source.vault.records_revision() != source_version.1 {
-            return Err(crate::vault::move_records::MoveError::SourceChanged.to_string());
-        }
-        *plan = Some(
-            Move::new(&source.vault, &destination.vault, selection)
-                .map_err(|error| error.to_string())?,
-        );
+    if pending.is_none() && source.vault.records_revision() != source_version.1 {
+        return Err(crate::vault::move_records::MoveError::SourceChanged.to_string());
     }
-    let transfer = plan.as_mut().unwrap();
-    let result = transfer.execute(&mut source.vault, &mut destination.vault);
+    // Keep a recoverable reference to the existing IDs if dispatch itself fails.
+    let plan = Arc::new(Mutex::new(pending.take()));
+    let worker_plan = plan.clone();
+    let selection = selection.clone();
+    let (send, done) = oneshot::channel();
+    if let Err(error) = source.request_vault_pair(
+        destination,
+        move |source, destination| {
+            let plan = worker_plan.lock().unwrap_or_else(|p| p.into_inner()).take();
+            execute_move(source, destination, &selection, plan)
+        },
+        |completion| completion.result.as_ref().err().cloned(),
+        move |source, completion| {
+            finish_move(source);
+            let _ = send.send(completion);
+        },
+        |destination| destination.sync.saved(),
+    ) {
+        *pending = plan.lock().unwrap_or_else(|p| p.into_inner()).take();
+        return Err(error);
+    }
+    Ok(done)
+}
+
+fn execute_move(
+    source: &mut vault::Vault,
+    destination: &mut vault::Vault,
+    selection: &Selection,
+    plan: Option<Move>,
+) -> MoveCompletion {
+    let transfer = plan.map_or_else(|| Move::new(source, destination, selection), Ok);
+    let mut transfer = match transfer {
+        Ok(transfer) => transfer,
+        Err(error) => {
+            return MoveCompletion {
+                retry: None,
+                result: Err(error.to_string()),
+            };
+        }
+    };
+    let result = transfer
+        .execute(source, destination)
+        .map_err(|error| error.to_string());
+    MoveCompletion {
+        retry: (result.is_err() && transfer.copying_started()).then_some(transfer),
+        result,
+    }
+}
+
+fn finish_move(source: &mut Unlocked) {
     source.sync.saved();
-    destination.sync.saved();
     if source.selected.is_some() && source.selected_entry().is_none()
         || source
             .directories
@@ -496,15 +591,6 @@ fn move_between(
         .directories
         .collapsed
         .retain(|id| source.vault.folders().iter().any(|folder| &folder.id == id));
-    match result {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            if !transfer.copying_started() {
-                *plan = None;
-            }
-            Err(error.to_string())
-        }
-    }
 }
 
 #[cfg(test)]

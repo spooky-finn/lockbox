@@ -11,6 +11,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(target_os = "macos")]
+mod process;
+#[cfg(target_os = "macos")]
+pub use process::desktop_file_process;
+
 pub(super) const MAX_VAULT_BYTES: usize = 256 * 1024 * 1024;
 pub(super) const MAX_IDENTITY_BYTES: usize = 64 * 1024;
 
@@ -66,7 +71,11 @@ pub(super) fn sibling(path: &Path, extension: &str) -> PathBuf {
 
 /// The caller holds the source lease. Return a destination lease unless both
 /// names resolve to the same path on a case-insensitive filesystem.
-pub(super) fn rename_vault(source: &Path, destination: &Path) -> Result<Option<ExclusiveFile>> {
+pub(super) fn rename_vault(
+    source: &Path,
+    destination: &Path,
+    source_lease: &ExclusiveFile,
+) -> Result<Option<ExclusiveFile>> {
     check_metadata(&fs::symlink_metadata(source)?, MAX_VAULT_BYTES)?;
     let source = source.canonicalize()?;
     let destination = source.with_file_name(destination.file_name().expect("validated filename"));
@@ -77,8 +86,24 @@ pub(super) fn rename_vault(source: &Path, destination: &Path) -> Result<Option<E
         Some(lock_profile(&destination)?)
     };
 
-    let backup = sibling(&source, "bak");
-    let destination_backup = sibling(&destination, "bak");
+    #[cfg(target_os = "macos")]
+    if process::enabled() {
+        process::rename(
+            &source,
+            &destination,
+            source_lease,
+            destination_lock.as_ref(),
+        )?;
+        return Ok(destination_lock);
+    }
+    let _ = source_lease;
+    rename_locked(&source, &destination)?;
+    Ok(destination_lock)
+}
+
+fn rename_locked(source: &Path, destination: &Path) -> Result<()> {
+    let backup = sibling(source, "bak");
+    let destination_backup = sibling(destination, "bak");
     check_destination(&backup, &destination_backup)?;
     let moved_backup = match fs::symlink_metadata(&backup) {
         Ok(metadata) => {
@@ -89,7 +114,7 @@ pub(super) fn rename_vault(source: &Path, destination: &Path) -> Result<Option<E
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error.into()),
     };
-    if let Err(error) = rename_new(&source, &destination) {
+    if let Err(error) = rename_new(source, destination) {
         if moved_backup && let Err(restore) = rename_new(&destination_backup, &backup) {
             return Err(io::Error::other(format!(
                 "{error}. Could not move the backup back from {}: {restore}",
@@ -99,7 +124,7 @@ pub(super) fn rename_vault(source: &Path, destination: &Path) -> Result<Option<E
         }
         return Err(error.into());
     }
-    Ok(destination_lock)
+    Ok(())
 }
 
 fn check_destination(source: &Path, destination: &Path) -> Result<bool> {
@@ -122,6 +147,22 @@ fn check_destination(source: &Path, destination: &Path) -> Result<bool> {
 
 /// Stable sidecar: replacing the encrypted file must not release the process lock.
 pub(super) fn lock_profile(path: &Path) -> Result<ExclusiveFile> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let file = options.open(profile_lock_path(path)?)?;
+    ExclusiveFile::acquire(file).map_err(|error| match error {
+        fs::TryLockError::WouldBlock => VaultError::ProfileInUse,
+        fs::TryLockError::Error(error) => VaultError::Io(error),
+    })
+}
+
+fn profile_lock_path(path: &Path) -> Result<PathBuf> {
     let parent = path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -136,19 +177,7 @@ pub(super) fn lock_profile(path: &Path) -> Result<ExclusiveFile> {
         canonical
     };
 
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-
-    let file = options.open(sibling(&canonical, "lock"))?;
-    ExclusiveFile::acquire(file).map_err(|error| match error {
-        fs::TryLockError::WouldBlock => VaultError::ProfileInUse,
-        fs::TryLockError::Error(error) => VaultError::Io(error),
-    })
+    Ok(sibling(&canonical, "lock"))
 }
 
 /// Readable and writable by the owner only.
@@ -177,6 +206,75 @@ pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn sync_vault_dir(path: &Path, lease: Option<&ExclusiveFile>) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if let Some(lease) = lease.filter(|_| process::enabled()) {
+        return process::flush(path, lease, false);
+    }
+    let _ = lease;
+    sync_dir(path)
+}
+
+pub(super) fn flush_vault(path: &Path, lease: Option<&ExclusiveFile>) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if let Some(lease) = lease.filter(|_| process::enabled()) {
+        return process::flush(path, lease, true);
+    }
+    let _ = lease;
+    flush_locked(path)
+}
+
+fn flush_locked(path: &Path) -> io::Result<()> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?
+        .sync_all()?;
+    sync_dir(path)
+}
+
+pub(super) fn persist(
+    path: &Path,
+    header: &[u8],
+    ciphertext: &[u8],
+    create_new: bool,
+    lease: Option<&ExclusiveFile>,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if process::enabled() {
+        let lease = lease.ok_or(VaultError::ProfileInUse)?;
+        check_size(header, ciphertext)?;
+        return process::persist(path, header, ciphertext, create_new, lease);
+    }
+    let _ = lease;
+    if create_new {
+        create(path, header, ciphertext)
+    } else {
+        replace(path, header, ciphertext)
+    }
+}
+
+pub(super) fn delete_vault(path: &Path, lease: &ExclusiveFile) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if process::enabled() {
+        return process::delete(path, lease);
+    }
+    let _ = lease;
+    delete_locked(path)
+}
+
+fn delete_locked(path: &Path) -> Result<()> {
+    for suffix in ["tmp", "bak.tmp", "bak"] {
+        match fs::remove_file(sibling(path, suffix)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    fs::remove_file(path)?;
+    Ok(())
+}
+
 pub(super) fn create(path: &Path, header: &[u8], ciphertext: &[u8]) -> Result<()> {
     check_size(header, ciphertext)?;
     let mut file = create_new_private(path).map_err(|error| {
@@ -197,10 +295,18 @@ pub(super) fn create(path: &Path, header: &[u8], ciphertext: &[u8]) -> Result<()
 
 pub(super) fn replace(path: &Path, header: &[u8], ciphertext: &[u8]) -> Result<()> {
     check_size(header, ciphertext)?;
+    replace_from(path, |file| {
+        file.write_all(header)?;
+        file.write_all(ciphertext)
+    })
+}
+
+fn replace_from(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<()> {
     let tmp = sibling(path, "tmp");
     {
         let mut file = private_file(&tmp)?;
-        write_synced(&mut file, header, ciphertext)?;
+        write(&mut file)?;
+        file.sync_all()?;
     }
 
     if path.exists() {

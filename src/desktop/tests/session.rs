@@ -50,6 +50,41 @@ fn locking_flushes_the_draft_wipes_clipboard_and_keeps_the_path() {
 }
 
 #[test]
+fn locked_screen_is_visible_and_gates_unlock_until_the_writer_result_is_polled() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut workspace = unlocked(&dir);
+    let path = workspace.vault.path().to_path_buf();
+    workspace.start_new();
+    workspace.draft.as_mut().unwrap().entry.title = "Saved after hiding the vault".into();
+    let mut screen = Screen::Unlocked(Box::new(workspace));
+    let settings = Settings {
+        config: Config::default(),
+        path: None,
+    };
+    let fake = FakeBiometrics::default();
+    let mut native = security();
+
+    screen.request_lock(&settings, &fake, &mut native, None);
+    assert!(!screen.can_switch_profile());
+    // A repeated lock must keep tracking the original writer.
+    screen.request_lock(&settings, &fake, &mut native, None);
+    let Screen::Locked(form) = &mut screen else {
+        panic!("the writer kept the vault visible");
+    };
+    form.submit();
+    assert!(form.pending.is_none());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while form.lock_flushing() {
+        assert!(std::time::Instant::now() < deadline, "lock flush stalled");
+        form.poll_lock_flush();
+        std::thread::yield_now();
+    }
+    let reopened =
+        crate::vault::Vault::open(path, &secrecy::SecretString::from("master".to_owned())).unwrap();
+    assert_eq!(reopened.entries()[0].title, "Saved after hiding the vault");
+}
+
+#[test]
 fn failed_autosave_does_not_prevent_security_lock_and_reports_unsaved_edits() {
     let dir = tempfile::tempdir().unwrap();
     let mut workspace = unlocked(&dir);

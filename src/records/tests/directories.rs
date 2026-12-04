@@ -6,11 +6,26 @@ use crate::{
     },
 };
 
+fn complete_directory_command(workspace: &mut Unlocked) -> Result<(), String> {
+    workspace.complete_background_save();
+    workspace.error.clone().map_or(Ok(()), Err)
+}
+
+fn save_directory(workspace: &mut Unlocked) -> Result<(), String> {
+    workspace.save_directory()?;
+    complete_directory_command(workspace)
+}
+
+fn delete_directory(workspace: &mut Unlocked) -> Result<(), String> {
+    workspace.delete_directory()?;
+    complete_directory_command(workspace)
+}
+
 fn add_folder(workspace: &mut Unlocked, name: &str, parent: Option<String>) -> String {
     workspace.select_directory(parent);
     workspace.start_directory();
     workspace.directories.draft.as_mut().unwrap().name = name.into();
-    workspace.directories.save(&mut workspace.vault).unwrap();
+    save_directory(workspace).unwrap();
     workspace.directories.selected.clone().unwrap()
 }
 
@@ -24,6 +39,31 @@ fn add_record(workspace: &mut Unlocked, title: &str) -> String {
     let id = draft.id.clone();
     workspace.save_draft().unwrap();
     id
+}
+
+#[test]
+fn folder_save_keeps_the_committed_hierarchy_until_the_writer_replies() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut workspace = unlocked(&dir);
+    let folder_id = add_folder(&mut workspace, "Committed", None);
+    workspace.edit_directory();
+    workspace.directories.draft.as_mut().unwrap().name = "Renamed".into();
+
+    workspace.save_directory().unwrap();
+    assert!(workspace.saving_draft());
+    assert_eq!(workspace.vault.folders()[0].name, "Committed");
+    assert_eq!(
+        workspace.directories.draft.as_ref().unwrap().name,
+        "Renamed"
+    );
+
+    workspace.complete_background_save();
+    assert!(workspace.directories.draft.is_none());
+    assert_eq!(
+        workspace.directories.selected.as_deref(),
+        Some(folder_id.as_str())
+    );
+    assert_eq!(reopen(&workspace).folders[0].name, "Renamed");
 }
 
 #[test]
@@ -70,7 +110,7 @@ fn renaming_reparenting_and_moving_records_keep_stable_ids() {
     let draft = workspace.directories.draft.as_mut().unwrap();
     draft.name = "Личное".into();
     draft.parent_id = None;
-    workspace.directories.save(&mut workspace.vault).unwrap();
+    save_directory(&mut workspace).unwrap();
     assert_eq!(
         workspace.directories.selected.as_deref(),
         Some(child.as_str())
@@ -98,7 +138,7 @@ fn deleting_a_subtree_moves_every_record_to_the_parent_without_losing_secrets() 
     add_folder(&mut workspace, "Архив", Some(child.clone()));
     add_record(&mut workspace, "Mail");
     workspace.select_directory(Some(child));
-    workspace.directories.delete(&mut workspace.vault).unwrap();
+    delete_directory(&mut workspace).unwrap();
     let saved = reopen(&workspace);
     assert_eq!(saved.folders.len(), 1);
     assert_eq!(saved.entries.len(), 2);
@@ -106,7 +146,7 @@ fn deleting_a_subtree_moves_every_record_to_the_parent_without_losing_secrets() 
         assert_eq!(entry.folder_id.as_deref(), Some(parent.as_str()));
         assert_eq!(entry.password, "kept-secret");
     }
-    workspace.directories.delete(&mut workspace.vault).unwrap();
+    delete_directory(&mut workspace).unwrap();
     let root = reopen(&workspace);
     assert!(root.folders.is_empty());
     assert!(root.entries.iter().all(|entry| entry.folder_id.is_none()));
@@ -136,7 +176,7 @@ fn deletion_prunes_collapsed_ids_only_after_save_and_reveals_surviving_ancestors
     let tmp = workspace.vault.path().with_extension("lbx.tmp");
     std::fs::create_dir(&tmp).unwrap();
 
-    assert!(workspace.directories.delete(&mut workspace.vault).is_err());
+    assert!(delete_directory(&mut workspace).is_err());
     assert_eq!(
         workspace.directories.selected.as_deref(),
         Some(child.as_str())
@@ -146,7 +186,7 @@ fn deletion_prunes_collapsed_ids_only_after_save_and_reveals_surviving_ancestors
     assert_eq!(workspace.vault.folders(), folders);
 
     std::fs::remove_dir(tmp).unwrap();
-    workspace.directories.delete(&mut workspace.vault).unwrap();
+    delete_directory(&mut workspace).unwrap();
     assert_eq!(
         workspace.directories.selected.as_deref(),
         Some(parent.as_str())
@@ -167,7 +207,7 @@ fn failed_folder_save_keeps_the_draft_and_original_hierarchy() {
     workspace.edit_directory();
     workspace.directories.draft.as_mut().unwrap().name = "Unsaved".into();
     std::fs::remove_dir_all(dir.path()).unwrap();
-    assert!(workspace.directories.save(&mut workspace.vault).is_err());
+    assert!(save_directory(&mut workspace).is_err());
     assert_eq!(workspace.vault.folders(), previous);
     assert_eq!(
         workspace.directories.draft.as_ref().unwrap().name,
@@ -189,7 +229,7 @@ fn failed_folder_deletion_restores_hierarchy_and_record_assignments() {
     workspace.select_directory(Some(parent.clone()));
     let previous = workspace.vault.folders().to_vec();
     std::fs::remove_dir_all(dir.path()).unwrap();
-    assert!(workspace.directories.delete(&mut workspace.vault).is_err());
+    assert!(delete_directory(&mut workspace).is_err());
     assert_eq!(workspace.vault.folders(), previous);
     assert_eq!(
         workspace.vault.entries()[0].folder_id.as_deref(),
@@ -210,13 +250,13 @@ fn cycles_and_duplicate_siblings_are_rejected_before_changing_the_file() {
     workspace.select_directory(Some(parent));
     workspace.edit_directory();
     workspace.directories.draft.as_mut().unwrap().parent_id = Some(child);
-    assert!(workspace.directories.save(&mut workspace.vault).is_err());
+    assert!(save_directory(&mut workspace).is_err());
     assert!(reopen(&workspace).folders[0].parent_id.is_none());
     workspace.directories.draft = None;
     workspace.select_directory(None);
     workspace.start_directory();
     workspace.directories.draft.as_mut().unwrap().name = " работа ".into();
-    assert!(workspace.directories.save(&mut workspace.vault).is_err());
+    assert!(save_directory(&mut workspace).is_err());
     assert_eq!(reopen(&workspace).folders.len(), 2);
 }
 

@@ -85,7 +85,7 @@ impl Vault {
                 .entry(entry.id.as_str())
                 .or_insert((Some(entry), None));
         }
-        for entry in &self.entries {
+        for entry in self.entries.iter() {
             let (before, after) = changes.entry(entry.id.as_str()).or_insert((None, None));
             if before.is_none() && after.is_none() {
                 new_ids.insert(entry.id.as_str());

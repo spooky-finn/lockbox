@@ -103,6 +103,7 @@ fn history_hides_secrets_and_trash_restores_record() {
         edit_unlocked(state, |u| {
             let id = u.vault.trash().unwrap()[0].id.clone();
             u.restore_record(&id);
+            u.complete_background_save();
             assert_eq!(u.vault.entries().len(), 1);
         })
     });
@@ -129,6 +130,7 @@ fn local_history_and_trash_offer_erasing_only_behind_a_confirmation() {
         edit_unlocked(state, |u| {
             assert_eq!(u.vault.record_history().unwrap().len(), 2);
             u.erase_history(false);
+            u.complete_background_save();
             assert!(u.error.is_none());
             assert!(u.vault.record_history().unwrap().is_empty());
             assert_eq!(u.vault.entries().len(), 1);
@@ -143,6 +145,7 @@ fn local_history_and_trash_offer_erasing_only_behind_a_confirmation() {
     update(&mut dom, |state| {
         edit_unlocked(state, |u| {
             u.erase_history(true);
+            u.complete_background_save();
             assert!(u.error.is_none());
             assert!(u.vault.trash().unwrap().is_empty());
             assert!(u.vault.record_history().unwrap().is_empty());

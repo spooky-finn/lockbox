@@ -21,6 +21,8 @@ use crate::{
 };
 use dioxus::{html::HasFileData, prelude::*};
 
+mod conflict;
+
 pub(crate) fn finish_on_enter(state: Session, event: KeyboardEvent) {
     if !event.is_composing() && !event.is_auto_repeating() && event.key() == Key::Enter {
         event.prevent_default();
@@ -73,11 +75,14 @@ pub(crate) fn DraftView() -> Element {
                         value: "{entry.title}", oninput: move |e| set_field(state, Field::Title, e.value()) }
                 }
                 // Autosave already runs; this forces the pending write and leaves edit mode.
-                if draft.edited {
+                if draft.edited && !unlocked.draft_conflict() {
                     IconButton { class: "primary draft-save", icon: Icon::Save, label: language.text(Text::SaveAndFinishEditing),
                         onclick: move |_| edit_workspace_ui(state, Unlocked::request_save),
                     }
                 }
+            }
+            if unlocked.draft_conflict() {
+                conflict::ConflictView { key: "{entry.id}-{unlocked.vault.records_revision()}" }
             }
             div { class: "fields",
                 div { class: "field-row",

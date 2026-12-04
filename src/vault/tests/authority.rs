@@ -44,7 +44,7 @@ fn add(vault: &mut Vault, title: &str) {
     let mut entry = Entry::new();
     entry.title = title.into();
     entry.password = "fictional private content".into();
-    vault.entries.push(entry);
+    vault.entries_mut().push(entry);
     vault.save_changes().unwrap();
 }
 fn delivery(vault: &Vault) -> Download {

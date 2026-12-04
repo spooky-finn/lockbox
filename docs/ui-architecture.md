@@ -9,16 +9,23 @@
 - Multi-field edits use `edit_draft` without cloning a comparison snapshot.
   Dirty checks compare the draft with the saved record only when leaving it.
 - Record edits schedule autosave after 600 ms of inactivity. Explicit save,
-  navigation and lock can flush earlier. The UI schedules a validated draft
-  snapshot on one writer per unlocked vault. The writer holds the live vault,
-  file lease and signer until it returns the durable result. During the write
-  the UI renders a search snapshot with no keys, passwords, notes or attachments.
-- The editor accepts newer changes during a write. Navigation waits for the
-  latest snapshot to commit. A failure leaves the draft editable and retains
-  the current page. Sync polling pauses and other vault commands are gated
-  until the writer returns the live vault. Lock and window shutdown drain the
-  write and the latest edits before releasing the leases, and clear secrets
-  even on failure.
+  navigation and lock can flush earlier. An ordered background writer holds the
+  live vault, file lease and signer during drafts, sync and administrative
+  commands. Paired transfers hold both vaults until they finish. The UI polls
+  completion without waiting for the writer.
+- During incoming sync the UI shares a read-only view of the previous committed
+  records without cloning attachments. It accepts edits while the writer
+  applies the incoming journal. A save against a changed record stays in the
+  editor for manual conflict review. An unrelated incoming change allows the
+  queued save. A removed record can be saved under a fresh ID.
+- Lock clears the visible records and clipboard immediately. The worker drains
+  pending commits and the final draft before releasing the leases. Normal quit
+  defers window or application closure until the flush finishes. An interrupted
+  commit is reconciled before its result can authorize a subsequent write.
+- On macOS the file writer starts a helper over inherited private pipes for
+  encrypted vault and backup mutations and durability flushes. The helper
+  inherits the matching file lease. Signing keys remain with the vault worker,
+  which advances the installation witness after the file commit is durable.
 - Vault saves remain transactional. Do not bypass durable writes or weaken KDF
   parameters to make interaction appear faster.
 
@@ -115,6 +122,6 @@ records, nested folders and large attachments. Record median and p95 values,
 including release-build timings. Compare search, tree expansion, editor controls,
 first save and subsequent saves. Never log real credentials or record contents.
 
-Remaining work requires measurement: session-wide render notifications, very large
-tree virtualization, and synchronous vault work when applying sync results or
-running administrative commands.
+Remaining work requires measurement: session-wide render notifications and very
+large tree virtualization. Measure time to paint independently of total durable
+commit time when profiling a busy vault writer.

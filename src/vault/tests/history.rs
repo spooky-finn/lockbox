@@ -453,9 +453,9 @@ fn local_history_classification_matches_legacy_with_duplicates_and_payload_id_mi
             for history_present in [false, true] {
                 for current_present in [false, true] {
                     *vault.saved_entries.borrow_mut() = if saved_present {
-                        saved.clone()
+                        saved.clone().into()
                     } else {
-                        Vec::new()
+                        Default::default()
                     };
                     *vault.history.borrow_mut() = if history_present {
                         history.clone()
@@ -467,7 +467,7 @@ fn local_history_classification_matches_legacy_with_duplicates_and_payload_id_mi
                     } else {
                         Vec::new()
                     };
-                    let saved_before = canonical(&*vault.saved_entries.borrow()).unwrap();
+                    let saved_before = canonical(&**vault.saved_entries.borrow()).unwrap();
                     let history_before = canonical(&*vault.history.borrow()).unwrap();
                     let entries_before = canonical(&vault.entries()).unwrap();
                     let mut expected = vault.legacy_local_history_changes();
@@ -480,7 +480,7 @@ fn local_history_classification_matches_legacy_with_duplicates_and_payload_id_mi
                     }
                     assert_eq!(canonical(&actual).unwrap(), canonical(&expected).unwrap());
                     assert_eq!(
-                        canonical(&*vault.saved_entries.borrow()).unwrap(),
+                        canonical(&**vault.saved_entries.borrow()).unwrap(),
                         saved_before
                     );
                     assert_eq!(canonical(&*vault.history.borrow()).unwrap(), history_before);
@@ -505,7 +505,7 @@ impl Vault {
                 .entry(entry.id.as_str())
                 .or_insert((Some(entry), None));
         }
-        for entry in &self.entries {
+        for entry in self.entries.iter() {
             let (_, after) = changes.entry(entry.id.as_str()).or_insert((None, None));
             after.get_or_insert(entry);
         }

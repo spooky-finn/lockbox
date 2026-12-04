@@ -45,6 +45,14 @@ impl<T: Send + 'static> Worker<T> {
         )
     }
 
+    pub(crate) fn may_return(&self, predicate: impl FnOnce(&T) -> bool) -> bool {
+        match &*self.mailbox.lock().unwrap_or_else(|p| p.into_inner()) {
+            Mailbox::Finished(Some(result)) => predicate(result),
+            Mailbox::Pending => true,
+            Mailbox::Finished(None) => false,
+        }
+    }
+
     /// `None` means pending; an absent result after completion is a worker fault.
     pub(crate) fn take(&mut self) -> Option<Result<T, WorkerFailed>> {
         match &mut *self.mailbox.lock().unwrap_or_else(|p| p.into_inner()) {

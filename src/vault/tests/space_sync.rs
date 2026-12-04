@@ -281,7 +281,7 @@ fn local_event_and_outbox_survive_restart_without_network() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("alice.lbx");
     let mut vault = profile_vault(&path, "Alice");
-    vault.entries.push(entry("Durable"));
+    vault.entries_mut().push(entry("Durable"));
     vault.save_changes().unwrap();
     let sync = vault.profile.as_ref().unwrap().sync.as_ref().unwrap();
     assert_eq!(sync.objects.len(), 2);
@@ -355,7 +355,7 @@ fn failed_intent_write_never_allocates_a_different_signing_slot() {
     let mut vault = profile_vault(&path, "Alice");
     std::fs::create_dir(sibling(&path, "tmp")).unwrap();
     let original = std::fs::read(&path).unwrap();
-    vault.entries.push(entry("Retry"));
+    vault.entries_mut().push(entry("Retry"));
     assert!(vault.save_changes().is_err());
     let profile = vault.profile.as_ref().unwrap();
     let device = profile.sync_secret();
@@ -457,7 +457,7 @@ fn automatic_frontier_folding_uses_durable_intents_before_the_requested_edit() {
     assert_eq!(before.frontier.len(), 65);
     let object_count = vault.sync_state().unwrap().objects.len();
     let desired = entry("Saved after folding");
-    vault.entries.push(desired.clone());
+    vault.entries_mut().push(desired.clone());
     std::fs::create_dir(sibling(&path, "tmp")).unwrap();
     assert!(vault.save_changes().is_err());
     let pending = vault.sync_state().unwrap();
@@ -475,7 +475,7 @@ fn automatic_frontier_folding_uses_durable_intents_before_the_requested_edit() {
     );
     assert!(vault.entries.is_empty());
     assert_eq!(vault.sync_replay().unwrap().unwrap().frontier.len(), 2);
-    vault.entries.push(desired);
+    vault.entries_mut().push(desired);
     vault.save_changes().unwrap();
     assert_eq!(vault.sync_state().unwrap().objects.len(), object_count + 2);
     assert_eq!(vault.sync_replay().unwrap().unwrap().frontier.len(), 1);
@@ -496,9 +496,9 @@ fn two_independent_profiles_exchange_and_reopen_without_cloned_signers() {
         alice.device_certificate().unwrap().body.device,
         bob_certificate.body.device
     );
-    alice.entries.push(entry("Before admission"));
+    alice.entries_mut().push(entry("Before admission"));
     let file_bytes = b"private cloud attachment contents \x00\xff";
-    alice.entries[0]
+    alice.entries_mut()[0]
         .add_attachment("cloud-private.bin".into(), file_bytes.to_vec())
         .unwrap();
     alice.save_changes().unwrap();
@@ -527,7 +527,7 @@ fn two_independent_profiles_exchange_and_reopen_without_cloned_signers() {
             assert!(!bytes.0.windows(marker.len()).any(|w| w == marker));
         }
     }
-    bob.entries[0].title = "Bob changed it".into();
+    bob.entries_mut()[0].title = "Bob changed it".into();
     bob.save_changes().unwrap();
     alice.receive_sync(delivery(&bob)).unwrap();
     assert_eq!(alice.entries[0].title, "Bob changed it");
@@ -558,7 +558,7 @@ fn two_independent_profiles_exchange_and_reopen_without_cloned_signers() {
     assert_eq!(alice.entries, bob.entries);
     assert_eq!(alice.entries[0].attachments[0].data, file_bytes);
     let mut bob = bob;
-    bob.entries[0].attachments.clear();
+    bob.entries_mut()[0].attachments.clear();
     bob.save_changes().unwrap();
     let mut alice = alice;
     alice.receive_sync(delivery(&bob)).unwrap();
@@ -572,7 +572,7 @@ fn verified_fork_is_persistently_frozen_but_last_readable_data_survives() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("alice.lbx");
     let mut vault = profile_vault(&path, "Alice");
-    vault.entries.push(entry("Known safe"));
+    vault.entries_mut().push(entry("Known safe"));
     vault.save_changes().unwrap();
     let profile = vault.profile.as_ref().unwrap();
     let device = profile.sync_secret();
@@ -591,7 +591,7 @@ fn verified_fork_is_persistently_frozen_but_last_readable_data_survives() {
         .unwrap(),
     );
     Machine::complete_intent(&mut fork, &device).unwrap();
-    vault.entries = right;
+    vault.entries = right.into();
     vault.save_changes().unwrap();
     assert!(
         vault
@@ -612,7 +612,7 @@ fn verified_fork_is_persistently_frozen_but_last_readable_data_survives() {
         vault.profile.as_ref().unwrap().sync.as_ref().unwrap().fault,
         Some(crate::sync::protocol::Error::DeviceFork)
     );
-    vault.entries[0].title = "Blocked".into();
+    vault.entries_mut()[0].title = "Blocked".into();
     assert!(vault.save_changes().is_err());
 }
 
@@ -621,7 +621,7 @@ fn bootstrap_activation_preserves_records_and_user_but_creates_a_fresh_signer() 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.lbx");
     let mut vault = bootstrap_vault(&path);
-    vault.entries.push(entry("Existing local secret"));
+    vault.entries_mut().push(entry("Existing local secret"));
     vault.save().unwrap();
     let identity = vault.profile.as_ref().unwrap().identity.device_id;
     let user = vault.profile.as_ref().unwrap().identity.user_id;
@@ -638,7 +638,7 @@ fn bootstrap_activation_preserves_records_and_user_but_creates_a_fresh_signer() 
     assert_eq!(vault.device_certificate().unwrap().body.user.0, user);
     assert_eq!(
         vault.sync_replay().unwrap().unwrap().projection.entries(),
-        vault.entries
+        vault.entries()
     );
     drop(vault);
     let vault = Vault::open(path, &SecretString::from("master".to_owned())).unwrap();
@@ -662,7 +662,7 @@ fn failed_activation_keeps_existing_records_readable_and_recoverable() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.lbx");
     let mut vault = bootstrap_vault(&path);
-    vault.entries.push(entry("Keep this"));
+    vault.entries_mut().push(entry("Keep this"));
     vault.save().unwrap();
     std::fs::create_dir(sibling(&path, "tmp")).unwrap();
     assert!(
@@ -684,12 +684,12 @@ fn incomplete_change_commit_failure_rolls_back_the_candidate_journal() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("profile.lbx");
     let mut vault = profile_vault(&path, "Alice");
-    vault.entries.push(entry("Readable baseline"));
+    vault.entries_mut().push(entry("Readable baseline"));
     vault.save_changes().unwrap();
     let profile = vault.profile.as_ref().unwrap();
     let device = profile.sync_secret();
     let mut remote = profile.sync.as_ref().unwrap().clone();
-    let mut latest = vault.entries.clone();
+    let mut latest = vault.entries().to_vec();
     latest[0].title = "Missing parent".into();
     let before = Machine::replay(&remote, &device).unwrap().projection;
     remote.intent = Some(
@@ -833,7 +833,7 @@ fn failed_revocation_commit_blocks_old_epoch_publication_until_retry() {
     let mut member = profile_vault(&path, "Bob");
     share(&mut owner, &mut member, Role::Editor);
     member.receive_sync(delivery(&owner)).unwrap();
-    member.entries.push(entry("Late offline edit"));
+    member.entries_mut().push(entry("Late offline edit"));
     member.save_changes().unwrap();
     let old_outbox = member.sync_state().unwrap().outbox.clone();
     owner
@@ -939,31 +939,34 @@ fn plain_shared_saves_reject_payload_order_and_length_changes() {
     let before = fs::read(&path).unwrap();
     type Change = (&'static str, fn(&mut Vault));
     let cases: [Change; 11] = [
-        ("password", |v| v.entries[0].password.push('!')),
-        ("attachment", |v| v.entries[0].attachments[0].data[0] = 9),
+        ("password", |v| v.entries_mut()[0].password.push('!')),
+        ("attachment", |v| {
+            v.entries_mut()[0].attachments[0].data[0] = 9
+        }),
         ("TOTP", |v| {
-            v.entries[0].totp.as_mut().unwrap().secret = "KRSXG5DSNFXGOIDB".into()
+            v.entries_mut()[0].totp.as_mut().unwrap().secret = "KRSXG5DSNFXGOIDB".into()
         }),
-        ("entry order", |v| v.entries.reverse()),
+        ("entry order", |v| v.entries_mut().reverse()),
         ("missing entry", |v| {
-            v.entries.pop();
+            v.entries_mut().pop();
         }),
-        ("extra entry", |v| v.entries.push(entry("Extra"))),
-        ("folder name", |v| v.folders[0].name.push('!')),
+        ("extra entry", |v| v.entries_mut().push(entry("Extra"))),
+        ("folder name", |v| v.folders_mut()[0].name.push('!')),
         ("folder parent", |v| {
-            v.folders[0].parent_id = Some(v.folders[1].id.clone())
+            let parent = v.folders[1].id.clone();
+            v.folders_mut()[0].parent_id = Some(parent);
         }),
-        ("folder order", |v| v.folders.reverse()),
+        ("folder order", |v| v.folders_mut().reverse()),
         ("missing folder", |v| {
-            v.folders.pop();
+            v.folders_mut().pop();
         }),
         ("extra folder", |v| {
-            v.folders.push(Folder::new("Extra".into(), None))
+            v.folders_mut().push(Folder::new("Extra".into(), None))
         }),
     ];
     for (name, change) in cases {
-        vault.entries = saved_entries.clone();
-        vault.folders = saved_folders.clone();
+        vault.entries = saved_entries.clone().into();
+        vault.folders = saved_folders.clone().into();
         change(&mut vault);
         assert!(
             matches!(
@@ -977,8 +980,8 @@ fn plain_shared_saves_reject_payload_order_and_length_changes() {
         assert_eq!(fs::read(&path).unwrap(), before, "{name}");
         assert_eq!(vault.sync_state().unwrap().objects, objects, "{name}");
     }
-    vault.entries = saved_entries.clone();
-    vault.folders = saved_folders.clone();
+    vault.entries = saved_entries.clone().into();
+    vault.folders = saved_folders.clone().into();
     vault.save().unwrap();
     assert_eq!(vault.sync_state().unwrap().objects, objects);
     drop(vault);
@@ -992,11 +995,11 @@ fn shared_history_attributes_signer_and_restores_deleted_record() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = profile_vault(&dir.path().join("history.lbx"), "Alice");
     let original = entry("History");
-    vault.entries.push(original.clone());
+    vault.entries_mut().push(original.clone());
     vault.save_changes().unwrap();
-    vault.entries[0].password = "updated fictional password".into();
+    vault.entries_mut()[0].password = "updated fictional password".into();
     vault.save_changes().unwrap();
-    let updated = vault.entries.remove(0);
+    let updated = vault.entries_mut().remove(0);
     vault.save_changes().unwrap();
     let history = vault.record_history().unwrap();
     assert_eq!(history.len(), 3);
@@ -1008,7 +1011,7 @@ fn shared_history_attributes_signer_and_restores_deleted_record() {
     assert!(history.iter().all(|change| change.at.is_some()));
     assert_eq!(vault.trash().unwrap(), vec![updated.clone()]);
     vault.restore_record(&updated.id).unwrap();
-    assert_eq!(vault.entries, vec![updated]);
+    assert_eq!(vault.entries(), &[updated]);
     assert_eq!(vault.record_history().unwrap()[3].action, "Restore");
     assert!(vault.trash().unwrap().is_empty());
 }

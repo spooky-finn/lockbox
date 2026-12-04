@@ -426,22 +426,21 @@ impl Vault {
         {
             return Ok(());
         }
-        let previous = Records {
-            entries: std::mem::take(&mut self.entries),
-            folders: std::mem::take(&mut self.folders),
-        };
+        let previous = self.record_snapshot();
         self.entries = previous
             .entries
             .iter()
             .filter(|entry| !entries.contains(entry.id.as_str()))
             .cloned()
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         self.folders = previous
             .folders
             .iter()
             .filter(|folder| !folders.contains(folder.id.as_str()))
             .cloned()
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         self.commit_edit(Some(previous), |_| {})
     }
 }

@@ -1,4 +1,7 @@
 fn main() {
+    #[cfg(target_os = "macos")]
+    lockbox::vault::desktop_file_process();
+
     for link in std::env::args_os()
         .skip(1)
         .filter_map(|arg| arg.into_string().ok())

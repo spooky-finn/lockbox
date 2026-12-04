@@ -139,17 +139,23 @@ fn apply_icon(mut state: Session, icon: Result<Option<SpaceIcon>, String>) {
     {
         workspace.error = icon
             .and_then(|icon| {
-                workspace
-                    .vault
-                    .set_icon(icon)
-                    .map_err(|error| error.to_string())
+                workspace.request_vault_command(
+                    move |vault| vault.set_icon(icon),
+                    |workspace, result| {
+                        workspace.error = match result {
+                            Ok(()) => {
+                                workspace.sync.saved();
+                                consume_context::<Signal<Settings>>()
+                                    .write()
+                                    .cache_vault_icon(&workspace.vault)
+                                    .err()
+                            }
+                            Err(error) => Some(error.to_string()),
+                        };
+                    },
+                )
             })
             .err();
-        if workspace.error.is_none() {
-            workspace.sync.saved();
-            let mut settings = consume_context::<Signal<Settings>>();
-            workspace.error = settings.write().cache_vault_icon(&workspace.vault).err();
-        }
     }
 }
 

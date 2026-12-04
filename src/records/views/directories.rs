@@ -2,7 +2,7 @@ use crate::desktop::i18n::Text;
 
 use crate::{
     desktop::{
-        context::{Session, edit_unlocked, use_records_version},
+        context::{Session, edit_unlocked, edit_workspace_ui, use_records_version},
         session::Screen,
         widgets::{
             button::IconButton,
@@ -81,13 +81,13 @@ pub(crate) fn DirectoryView() -> Element {
     rsx! {
         article { class: "directory-detail",
             nav { class: "breadcrumbs", aria_label: language.text(Text::FolderLocation),
-                IconButton { class: "quiet", icon: Icon::Folder, label: language.text(Text::VaultRoot), onclick: move |_| edit_unlocked(state, |u| u.select_directory(None)) }
+                IconButton { class: "quiet", icon: Icon::Folder, label: language.text(Text::VaultRoot), onclick: move |_| edit_workspace_ui(state, |u| u.select_directory(None)) }
                 for (id, name) in breadcrumbs {
                     {
                         let id = id.clone();
                         rsx! {
                             Symbol { icon: Icon::ChevronRight }
-                            button { class: "quiet breadcrumb", onclick: move |_| edit_unlocked(state, |u| u.select_directory(Some(id.clone()))), "{name}" }
+                            button { class: "quiet breadcrumb", onclick: move |_| edit_workspace_ui(state, |u| u.select_directory(Some(id.clone()))), "{name}" }
                         }
                     }
                 }
@@ -102,7 +102,7 @@ pub(crate) fn DirectoryView() -> Element {
                     div { strong { "{folders}" } span { {language.text(Text::Subfolders)} } }
                 }
                 div { class: "actions",
-                    IconButton { class: "primary", icon: Icon::Plus, label: language.text(Text::NewEntry), disabled: workspace.vault.signing_error().is_some(), onclick: move |_| edit_unlocked(state, |u| u.start_new()) }
+                    IconButton { class: "primary", icon: Icon::Plus, label: language.text(Text::NewEntry), disabled: workspace.vault.signing_error().is_some(), onclick: move |_| edit_workspace_ui(state, |u| u.start_new()) }
                     IconButton { icon: Icon::FolderPlus, label: language.text(Text::NewSubfolder), disabled: workspace.vault.signing_error().is_some(), onclick: move |_| edit_unlocked(state, |u| u.start_directory()) }
                 }
             }
@@ -111,7 +111,7 @@ pub(crate) fn DirectoryView() -> Element {
                 div { class: "delete-confirm", role: "alert",
                     p { {language.format(Text::DeleteFolderAndItsSubfoldersAllEntriesWillMoveToTheParentFolder, &[directory.name.to_string()])} }
                     div { class: "actions",
-                        IconButton { class: "danger", icon: Icon::Trash, label: language.text(Text::DeleteFolder), disabled: workspace.vault.signing_error().is_some(), onclick: move |_| edit_unlocked(state, |u| { u.error = u.directories.delete(&mut u.vault).err(); if u.error.is_none() { u.sync.saved(); } }) }
+                        IconButton { class: "danger", icon: Icon::Trash, label: language.text(Text::DeleteFolder), disabled: workspace.saving_draft() || workspace.vault.signing_error().is_some(), onclick: move |_| edit_unlocked(state, |u| u.error = u.delete_directory().err()) }
                         IconButton { icon: Icon::Close, label: language.text(Text::Cancel), onclick: move |_| edit_unlocked(state, |u| u.directories.confirm_delete = false) }
                     }
                 }

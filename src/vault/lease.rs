@@ -17,6 +17,11 @@ impl ExclusiveFile {
     pub(crate) fn metadata(&self) -> io::Result<Metadata> {
         self.0.metadata()
     }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn duplicate_for_child(&self) -> io::Result<File> {
+        self.0.try_clone()
+    }
 }
 
 impl Drop for ExclusiveFile {

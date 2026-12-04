@@ -7,10 +7,7 @@ use crate::{
         i18n::{Text, use_language},
         session::Screen,
     },
-    sharing::views::{
-        role_text,
-        verification::{self, CopyTarget},
-    },
+    sharing::{actions::LinkCopy, views::role_text},
     sync::protocol::{
         Error, Role,
         pairing::{ConfirmationLink, LinkReference, ManagedLink, Ticket},
@@ -80,14 +77,15 @@ pub(super) fn ConfirmationReview(blocked: bool) -> Element {
 pub(super) fn ReturnConfirmation() -> Element {
     let language = use_language();
     let state = use_context::<Session>();
-    let mut copied = use_signal(|| false);
+    let copied = matches!(&*state.read(), Screen::Unlocked(u)
+        if u.sharing.copied_link == Some(LinkCopy::Confirmation));
     rsx! {
         p { role: "status", {language.text(Text::ChatReturnHint)} }
         div { class: "actions sharing-actions",
-            button { class: "primary", onclick: move |_| copied.set(verification::copy(state, language, CopyTarget::Confirmation)),
+            button { class: "primary", onclick: move |_| edit_unlocked(state, |u| u.request_link_copy(LinkCopy::Confirmation)),
                 {language.text(Text::ChatCopyConfirmation)}
             }
-            if copied() { span { class: "copy-indicator", role: "status", {language.text(Text::Copied)} } }
+            if copied { span { class: "copy-indicator", role: "status", {language.text(Text::Copied)} } }
         }
     }
 }

@@ -12,14 +12,13 @@ function fixture() {
     const password = {};
     const previous = { click: () => clicks.push("previous") };
     const next = { click: () => clicks.push("next") };
-    const app = { unlocking: true, pickerOpen: false, password, previous, next, clicks };
+    const app = { unlocking: true, password, previous, next, clicks };
     const screen = {
         contains: target => target === password,
         querySelector(selector) {
             if (selector === ".unlock-previous") return app.previous;
             if (selector === ".unlock-next") return app.next;
-            assert.equal(selector, "#space-switch-trigger[aria-expanded=true]");
-            return app.pickerOpen ? {} : null;
+            assert.fail(`Unexpected unlock control: ${selector}`);
         },
     };
     const body = {};
@@ -69,15 +68,12 @@ test("arrows activate vault controls with focus inside the panel or on the backg
     assert.equal(app.press("ArrowRight").defaultPrevented, undefined);
 });
 
-test("arrows respect other views, the vault picker, and unavailable controls", async () => {
+test("arrows respect other views and unavailable controls", async () => {
     const app = fixture();
     assert.equal(app.press("ArrowRight", {}).defaultPrevented, undefined);
     app.press("ArrowRight", app.password, { defaultPrevented: true });
     assert.equal(app.press("ArrowRight", app.password, { shiftKey: true }).defaultPrevented, undefined);
     assert.equal(app.press("ArrowLeft", app.password, { isComposing: true }).defaultPrevented, undefined);
-    app.pickerOpen = true;
-    assert.equal(app.press("ArrowLeft").defaultPrevented, undefined);
-    app.pickerOpen = false;
     app.next.disabled = true;
     app.previous = null;
     assert.equal(app.press("ArrowRight").defaultPrevented, undefined);

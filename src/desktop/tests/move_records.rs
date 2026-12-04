@@ -176,6 +176,26 @@ fn context_menu_starts_sidebar_selection_and_moves_only_checked_items() {
     dom.runtime().handle_event("click", click(), submit);
     dom.render_immediate_to_vec();
 
+    assert!(dioxus_ssr::render(&dom).contains("move-records-dialog"));
+    dom.in_scope(ScopeId::APP, || {
+        let tabs = consume_context::<Signal<Tabs>>();
+        let [mut source, mut destination]: [Session; 2] =
+            tabs.peek().sessions.as_slice().try_into().unwrap();
+        let mut source = source.write();
+        let mut destination = destination.write();
+        let (Screen::Unlocked(source), Screen::Unlocked(destination)) =
+            (&mut *source, &mut *destination)
+        else {
+            panic!("move unexpectedly locked a vault");
+        };
+        assert!(source.saving_draft() && destination.saving_draft());
+        assert_eq!(source.vault.entries().len(), 3);
+        assert!(destination.vault.entries().is_empty());
+        source.complete_background_save();
+        destination.complete_background_save();
+    });
+    dom.render_immediate_to_vec();
+
     let html = dioxus_ssr::render(&dom);
     assert!(html.contains("Selection moved to test"));
     assert!(!html.contains("move-records-dialog"));
@@ -217,5 +237,74 @@ fn context_menu_starts_sidebar_selection_and_moves_only_checked_items() {
                 .any(|entry| entry.title == "Selected login")
         );
         assert_eq!(moved.entries.len(), 2);
+    });
+}
+
+#[test]
+fn retrying_a_move_after_source_cleanup_failed_keeps_the_first_destination_copy() {
+    let mut dom = VirtualDom::new(fixture);
+    dom.rebuild_in_place();
+    dom.in_scope(ScopeId::APP, || {
+        let mut state = consume_context::<Session>();
+        let mut target_session = consume_context::<Signal<Tabs>>().peek().sessions[1];
+        let (version, id, temporary) = match &*state.peek() {
+            Screen::Unlocked(source) => (
+                (source.vault.id(), source.vault.records_revision()),
+                source.vault.entries()[0].id.clone(),
+                source.vault.path().with_extension("lbx.tmp"),
+            ),
+            _ => panic!("locked source"),
+        };
+        let target = match &*target_session.peek() {
+            Screen::Unlocked(workspace) => Destination {
+                key: String::new(),
+                tab: 2,
+                title: String::new(),
+                vault_id: workspace.vault.id(),
+                path: workspace.vault.path().to_owned(),
+                session: target_session,
+                ready: true,
+                shared: false,
+            },
+            _ => panic!("locked destination"),
+        };
+        let selection = Selection {
+            entries: [id].into(),
+            ..Selection::default()
+        };
+        let drain = |session: &mut Session| {
+            let Screen::Unlocked(workspace) = &mut *session.write() else {
+                panic!("locked vault");
+            };
+            workspace.complete_background_save();
+        };
+        let destination_ids = |session: Session| match &*session.peek() {
+            Screen::Unlocked(workspace) => workspace
+                .vault
+                .entries()
+                .iter()
+                .map(|entry| entry.id.clone())
+                .collect::<Vec<_>>(),
+            _ => panic!("locked destination"),
+        };
+
+        std::fs::create_dir(&temporary).unwrap();
+        let mut pending = None;
+        let mut first = move_between(state, &target, &version, &selection, &mut pending).unwrap();
+        drain(&mut state);
+        drain(&mut target_session);
+        let failed = first.try_recv().unwrap();
+        assert!(failed.result.is_err());
+        pending = failed.retry;
+        assert!(pending.is_some());
+        let copied = destination_ids(target_session);
+        assert_eq!(copied.len(), 1);
+
+        std::fs::remove_dir(&temporary).unwrap();
+        let mut retry = move_between(state, &target, &version, &selection, &mut pending).unwrap();
+        drain(&mut state);
+        drain(&mut target_session);
+        assert!(retry.try_recv().unwrap().result.is_ok());
+        assert_eq!(destination_ids(target_session), copied);
     });
 }

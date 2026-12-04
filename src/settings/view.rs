@@ -4,7 +4,7 @@ use crate::settings::actions;
 
 use crate::{
     desktop::{
-        context::{Session, edit_unlocked},
+        context::{Session, edit_unlocked, edit_workspace_ui},
         i18n::use_language,
         profiles,
         session::Screen,
@@ -48,7 +48,7 @@ pub(crate) fn SettingsSidebar(mut section: Signal<u8>) -> Element {
     let state = use_context::<Session>();
     rsx! {
         aside { class: "sidebar settings-sidebar",
-            button { class: "quiet settings-nav-back", r#type: "button", onclick: move |_| edit_unlocked(state, |u| u.page = Page::Vault),
+            button { class: "quiet settings-nav-back", r#type: "button", onclick: move |_| edit_workspace_ui(state, |u| u.page = Page::Vault),
                 Symbol { icon: Icon::ArrowLeft } {language.text(Text::BackToVault)}
             }
             nav { aria_label: language.text(Text::Settings),
@@ -161,7 +161,38 @@ fn VaultNames() -> Element {
     let language = use_language();
     let state = use_context::<Session>();
     let settings = use_context::<Signal<Settings>>();
+    let mut permissions = use_signal_sync(|| None::<(u64, bool)>);
     let screen = state.read();
+    let possible_revision = match &*screen {
+        Screen::Unlocked(workspace)
+            if !workspace.saving_draft() && workspace.vault.signing_error().is_none() =>
+        {
+            workspace.vault.review_revision()
+        }
+        _ => None,
+    };
+    let request = possible_revision
+        .filter(|revision| !permissions().is_some_and(|(checked, _)| checked == *revision));
+    use_effect(use_reactive((&request,), move |(request,)| {
+        let Some(revision) = request else {
+            return;
+        };
+        edit_unlocked(state, |workspace| {
+            if workspace.vault.review_revision() != Some(revision) {
+                return;
+            }
+            if let Err(error) = workspace.request_vault_command(
+                |vault| vault.can_edit_shared_metadata(),
+                move |_, editable| {
+                    if let Ok(mut cached) = permissions.try_write() {
+                        *cached = Some((revision, editable));
+                    }
+                },
+            ) {
+                workspace.error = Some(error);
+            }
+        });
+    }));
     let Screen::Unlocked(workspace) = &*screen else {
         return rsx! {};
     };
@@ -177,14 +208,16 @@ fn VaultNames() -> Element {
     let disabled = !screen.can_switch_profile();
     let profile = workspace.vault.profile_summary();
     let shared = profile.is_some();
-    let editable = !shared || workspace.vault.can_edit_shared_metadata();
+    let editable = !shared || permissions().is_some_and(|(_, editable)| editable);
+    let shared_disabled =
+        disabled || request.is_some() || workspace.vault.signing_error().is_some();
     rsx! {
         section { class: "settings-section stack",
             h2 { {language.text(Text::VaultSettings)} }
-            VaultIconSetting { icon: workspace.vault.icon().cloned(), shared, editable, disabled }
+            VaultIconSetting { icon: workspace.vault.icon().cloned(), shared, editable, disabled: if shared { shared_disabled } else { disabled } }
             if let Some(profile) = profile {
                 if editable {
-                    VaultNameSetting { kind: VaultName::Shared, saved: profile.space_name.to_owned(), disabled }
+                    VaultNameSetting { kind: VaultName::Shared, saved: profile.space_name.to_owned(), disabled: shared_disabled }
                 }
             } else {
                 VaultNameSetting {
@@ -263,7 +296,7 @@ enum VaultName {
 #[component]
 fn VaultNameSetting(kind: VaultName, saved: String, disabled: bool) -> Element {
     let language = use_language();
-    let mut draft = use_signal(|| None::<String>);
+    let mut draft = use_signal_sync(|| None::<String>);
     let mut error = use_signal(|| None::<String>);
     let name = draft().unwrap_or_else(|| saved.clone());
     let personal = kind == VaultName::Personal;
@@ -278,13 +311,18 @@ fn VaultNameSetting(kind: VaultName, saved: String, disabled: bool) -> Element {
             onsubmit: move |event: FormEvent| {
                 event.prevent_default();
                 if can_save && let Some(name) = draft() {
+                    let mut done = move || {
+                        if let Ok(mut pending) = draft.try_write() {
+                            *pending = None;
+                        }
+                    };
                     let result = match kind {
-                        VaultName::File => profiles::rename_local_vault(&name),
-                        VaultName::Shared => profiles::rename_shared_vault(&name),
-                        VaultName::Personal => profiles::rename_vault_for_me(&name),
+                        VaultName::File => profiles::rename_local_vault(name, done),
+                        VaultName::Shared => profiles::rename_shared_vault(name, done),
+                        VaultName::Personal => profiles::rename_vault_for_me(&name).map(|()| done()),
                     };
                     match result {
-                        Ok(()) => { draft.set(None); error.set(None); }
+                        Ok(()) => error.set(None),
                         Err(message) => error.set(Some(message)),
                     }
                 }
@@ -311,18 +349,16 @@ fn VaultNameSetting(kind: VaultName, saved: String, disabled: bool) -> Element {
 fn UsernameSetting(username: String, disabled: bool) -> Element {
     let language = use_language();
     let state = use_context::<Session>();
-    let mut draft = use_signal(|| None::<String>);
+    let mut draft = use_signal_sync(|| None::<String>);
     let name = draft().unwrap_or_else(|| username.clone());
     rsx! {
         form { class: "preference-row",
             onsubmit: move |event: FormEvent| {
                 event.prevent_default();
                 if !disabled && let Some(name) = draft() {
-                    edit_unlocked(state, |workspace| {
-                        workspace.error = workspace.vault.set_username(&name).err().map(|error| error.to_string());
-                        if workspace.error.is_none() {
-                            workspace.sync.saved();
-                            draft.set(None);
+                    actions::set_vault_username(state, name, move || {
+                        if let Ok(mut pending) = draft.try_write() {
+                            *pending = None;
                         }
                     });
                 }

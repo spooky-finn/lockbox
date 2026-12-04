@@ -63,45 +63,14 @@ impl Directories {
         (can_collapse, can_expand)
     }
 
-    pub fn save(&mut self, vault: &mut Vault) -> Result<(), String> {
-        let Some(draft) = &self.draft else {
-            return Ok(());
-        };
-
-        let id = draft.id.clone().unwrap_or_else(crate::records::id::new);
-        let folder = Folder {
-            id: id.clone(),
-            name: draft.name.trim().to_owned(),
-            parent_id: draft.parent_id.clone(),
-        };
-
-        vault
-            .save_folder(folder)
-            .map_err(|error| format!("Could not save folder: {error}"))?;
-
+    fn finish_save(&mut self, vault: &Vault, id: String) {
         self.draft = None;
         self.selected = Some(id);
         self.confirm_delete = false;
         self.reveal(vault);
-        Ok(())
     }
 
-    /// Removing a subtree preserves every record, moving them into its parent.
-    pub fn delete(&mut self, vault: &mut Vault) -> Result<(), String> {
-        let Some(selected) = self
-            .selected
-            .as_deref()
-            .and_then(|id| vault.folders().iter().find(|folder| folder.id == id))
-        else {
-            return Ok(());
-        };
-
-        let id = selected.id.clone();
-        let parent = selected.parent_id.clone();
-        vault
-            .delete_folder(&id)
-            .map_err(|error| format!("Could not delete folder: {error}"))?;
-
+    fn finish_delete(&mut self, vault: &Vault, parent: Option<String>) {
         self.selected = parent;
         self.confirm_delete = false;
         let mut collapsed = std::mem::take(&mut self.collapsed);
@@ -114,20 +83,63 @@ impl Directories {
             }
         }
         self.reveal(vault);
-        Ok(())
     }
 }
 
 impl Unlocked {
     pub(crate) fn save_directory(&mut self) -> Result<(), String> {
-        self.directories.save(&mut self.vault)?;
-        self.sync.saved();
-        self.search.clear();
-        Ok(())
+        let Some(draft) = &self.directories.draft else {
+            return Ok(());
+        };
+        let id = draft.id.clone().unwrap_or_else(crate::records::id::new);
+        let folder = Folder {
+            id: id.clone(),
+            name: draft.name.trim().to_owned(),
+            parent_id: draft.parent_id.clone(),
+        };
+        self.request_vault_result(
+            move |vault| vault.save_folder(folder),
+            move |workspace, result| match result {
+                Ok(()) => {
+                    workspace.directories.finish_save(&workspace.vault, id);
+                    workspace.sync.saved();
+                    workspace.search.clear();
+                    workspace.error = None;
+                }
+                Err(error) => workspace.error = Some(format!("Could not save folder: {error}")),
+            },
+        )
+    }
+
+    /// Removing a subtree preserves its records by moving them to its parent.
+    pub(crate) fn delete_directory(&mut self) -> Result<(), String> {
+        let Some(selected) = self
+            .directories
+            .selected
+            .as_deref()
+            .and_then(|id| self.vault.folders().iter().find(|folder| folder.id == id))
+        else {
+            return Ok(());
+        };
+        let id = selected.id.clone();
+        let parent = selected.parent_id.clone();
+        self.request_vault_result(
+            move |vault| vault.delete_folder(&id),
+            move |workspace, result| match result {
+                Ok(()) => {
+                    workspace
+                        .directories
+                        .finish_delete(&workspace.vault, parent);
+                    workspace.sync.saved();
+                    workspace.error = None;
+                }
+                Err(error) => workspace.error = Some(format!("Could not delete folder: {error}")),
+            },
+        )
     }
 
     pub(crate) fn select_directory(&mut self, id: Option<String>) {
-        if !self.editor_is_clear() {
+        if !self.can_start_draft() {
             return;
         }
 

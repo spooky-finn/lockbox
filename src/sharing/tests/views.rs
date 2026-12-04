@@ -305,8 +305,16 @@ fn wizard_follows_file_outputs_through_a_complete_admission() {
         });
     });
     assert!(dioxus_ssr::render(&guest_dom).contains("<h2>Finish connecting</h2>"));
-    update(&mut guest_dom, |_| {
+    update(&mut guest_dom, |state| {
         act(Action::Join);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while runtime::tick_vault_writer(state) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "admission did not finish"
+            );
+            std::thread::yield_now();
+        }
         let settings = consume_context::<Signal<crate::settings::state::Settings>>();
         assert_eq!(
             settings

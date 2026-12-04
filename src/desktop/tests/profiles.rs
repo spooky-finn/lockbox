@@ -85,8 +85,11 @@ fn renaming_updates_the_open_session_and_persisted_profile_path() {
         drop(settings);
 
         rename_vault_for_me("My personal vault").unwrap();
-        rename_local_vault("Personal").unwrap();
+        rename_local_vault("Personal".into(), || {}).unwrap();
         let destination = source.with_file_name("Personal.lbx");
+        assert!(matches!(&*state.peek(), Screen::Unlocked(u) if u.saving_draft()));
+        assert_eq!(Config::load(&preferences).last_vault, Some(source.clone()));
+        view_test_support::finish_save(state);
         let saved = Config::load(&preferences);
         assert_eq!(saved.last_vault, Some(destination.clone()));
         assert_eq!(saved.recent_vaults, vec![destination.clone()]);
@@ -103,5 +106,38 @@ fn renaming_updates_the_open_session_and_persisted_profile_path() {
         );
         assert!(destination.is_file());
         assert!(!source.exists());
+    });
+}
+
+#[test]
+fn deletion_publishes_completion_through_the_session_runtime() {
+    use crate::desktop::{runtime, view_test_support};
+    use std::time::{Duration, Instant};
+
+    let mut dom = view_test_support::mounted();
+    view_test_support::update(&mut dom, |state| {
+        let path = match &*state.peek() {
+            Screen::Unlocked(workspace) => workspace.vault.path().to_path_buf(),
+            Screen::Locked(_) => panic!("expected an open vault"),
+        };
+        let mut settings = consume_context::<Signal<Settings>>();
+        settings
+            .write()
+            .remember_profile(path.clone(), None)
+            .unwrap();
+        delete_local_vault(&path).unwrap();
+        assert!(matches!(&*state.peek(), Screen::Unlocked(u) if u.saving_draft()));
+        assert_eq!(settings.peek().config.last_vault, Some(path.clone()));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(&*state.peek(), Screen::Unlocked(_)) {
+            assert!(Instant::now() < deadline, "deletion did not complete");
+            runtime::tick();
+            std::thread::yield_now();
+        }
+        assert!(matches!(&*state.peek(), Screen::Locked(form) if form.path.is_none()));
+        assert!(settings.peek().config.last_vault.is_none());
+        assert!(settings.peek().config.recent_vaults.is_empty());
+        assert!(!path.exists());
     });
 }

@@ -4,9 +4,104 @@ use crate::desktop::{
     context::{Session, edit_unlocked, use_unlocked_selector},
     i18n::Text,
     session::Screen,
+    workspace::Unlocked,
 };
 use crate::records::views::note::render_note;
+use crate::{
+    sync::protocol::{ExcludedEdit, Record},
+    vault::Vault,
+};
 use dioxus::prelude::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReviewKey {
+    profile: u64,
+    records: u64,
+}
+
+impl ReviewKey {
+    fn for_vault(vault: &Vault) -> Option<Self> {
+        Some(Self {
+            profile: vault.review_revision()?,
+            records: vault.records_revision(),
+        })
+    }
+}
+
+#[derive(Default)]
+struct ReviewData {
+    conflicts: Vec<Record>,
+    structural_conflict: bool,
+    has_excluded: bool,
+    excluded: Vec<ExcludedEdit>,
+}
+
+impl ReviewData {
+    fn read(vault: &Vault) -> Self {
+        #[cfg(test)]
+        REVIEW_REPLAYS.set(REVIEW_REPLAYS.get() + 1);
+
+        let Ok(Some(replay)) = vault.sync_replay_state() else {
+            return Self::default();
+        };
+        let structural_conflict = !replay.projection.structural_conflicts().is_empty();
+        let has_excluded = !replay.excluded.is_empty();
+        let excluded = if has_excluded {
+            vault.excluded_edits().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let conflicts = replay
+            .projection
+            .records
+            .into_iter()
+            .filter(|record| record.versions.len() > 1)
+            .collect();
+        Self {
+            conflicts,
+            structural_conflict,
+            has_excluded,
+            excluded,
+        }
+    }
+}
+
+/// One verified review per committed vault revision. Other vault operations may
+/// retain this read view while the writer owns the actual profile.
+#[derive(Default)]
+pub(super) struct ReviewCache {
+    key: Option<ReviewKey>,
+    data: ReviewData,
+}
+
+impl Unlocked {
+    fn missing_review(&self) -> Option<ReviewKey> {
+        if self.is_editing() || self.saving_draft() {
+            return None;
+        }
+        ReviewKey::for_vault(&self.vault).filter(|key| Some(*key) != self.review_cache.key)
+    }
+
+    pub(super) fn request_sync_review(&mut self) {
+        let Some(key) = self.missing_review() else {
+            return;
+        };
+        if let Err(error) = self.request_vault_read(ReviewData::read, move |workspace, data| {
+            workspace.review_cache = ReviewCache {
+                key: Some(key),
+                data,
+            };
+        }) {
+            self.error = Some(error);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn current_review_cached(&self) -> bool {
+        self.review_cache.key.is_some()
+            && self.review_cache.key == ReviewKey::for_vault(&self.vault)
+    }
+}
 
 #[component]
 pub(super) fn SyncReview() -> Element {
@@ -17,33 +112,34 @@ pub(super) fn SyncReview() -> Element {
     let mut revealed_drafts =
         use_signal(std::collections::BTreeSet::<crate::sync::protocol::Hash>::new);
     let state = use_context::<Session>();
-    let last_view = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(rsx! {})));
+    let request = use_unlocked_selector(Unlocked::missing_review);
+    use_effect(move || {
+        if request.read().flatten().is_some() {
+            edit_unlocked(state, Unlocked::request_sync_review);
+        }
+    });
     let input = use_unlocked_selector(|u| {
         (
-            u.saving_draft(),
-            u.vault.review_revision(),
-            u.vault.records_revision(),
-            u.vault.has_pending_exchange(),
-            u.vault.signing_error(),
+            ReviewKey::for_vault(&u.vault),
+            u.review_cache.key,
+            u.saving_draft() || u.vault.signing_error().is_some() || u.vault.has_pending_exchange(),
         )
     });
     let view = use_memo(move || {
-        let _input = input.read();
+        let Some((generation, cached, blocked)) = *input.read() else {
+            return rsx! {};
+        };
+        if generation.is_none() || generation != cached {
+            return rsx! {};
+        }
         let language = language();
         let screen = state.peek();
         let Screen::Unlocked(unlocked) = &*screen else {
             return rsx! {};
         };
-        if unlocked.saving_draft() {
-            return last_view.borrow().clone();
-        }
-        #[cfg(test)]
-        if unlocked.vault.sync_state().is_some() {
-            REVIEW_REPLAYS.set(REVIEW_REPLAYS.get() + 1);
-        }
-        let view = rsx! {
-            if let Ok(Some(replay)) = unlocked.vault.sync_replay_state() {
-                for record in replay.projection.conflicts() {
+        let data = &unlocked.review_cache.data;
+        rsx! {
+                for record in &data.conflicts {
                     details { class: "notice",
                         summary { {language.format(Text::ConflictVersions, &[record.entity.id.as_str(), &record.versions.len().to_string()])} }
                         for version in &record.versions {
@@ -72,7 +168,7 @@ pub(super) fn SyncReview() -> Element {
                                     }
                                 }
                                 button {
-                                    disabled: unlocked.vault.signing_error().is_some(),
+                                    disabled: blocked,
                                     onclick: {
                                         let entity = record.entity.clone();
                                         let revision = version.revision;
@@ -85,14 +181,13 @@ pub(super) fn SyncReview() -> Element {
                     }
                 }
 
-                if !replay.projection.structural_conflicts().is_empty() {
+                if data.structural_conflict {
                     p { class: "notice", {language.text(Text::FolderLocationConflictAllEntriesAreSavedCorrectTheFolderLocations)} }
                 }
 
-                if !replay.excluded.is_empty() {
+                if data.has_excluded {
                     p { class: "notice", {language.text(Text::ChangesFromAClosedEpochAreSavedLocallyAndNeedToBeRebasedAfterReview)} }
-                    if let Ok(edits) = unlocked.vault.excluded_edits() {
-                        for edit in edits {
+                        for edit in &data.excluded {
                             details {
                                 summary { {language.format(Text::SavedChange, &[edit.hash.to_string()])} }
                                 p { {language.format(Text::OriginalAuthor, &[edit.author.to_string()])} }
@@ -110,16 +205,12 @@ pub(super) fn SyncReview() -> Element {
                                         }
                                     }
                                     p { {language.text(Text::RebasingReplacesTheCurrentVersionsWithTheSelectedContentsYouWillBeTheAuthorOfTheNewChange)} }
-                                    button { disabled: unlocked.vault.signing_error().is_some(), onclick: { let hash = edit.hash; move |_| edit_unlocked(state, |u| { u.rebase_change(hash); }) }, {language.text(Text::RebaseAfterReview)} }
+                                    button { disabled: blocked, onclick: { let hash = edit.hash; move |_| edit_unlocked(state, |u| { u.rebase_change(hash); }) }, {language.text(Text::RebaseAfterReview)} }
                                 }
                             }
                         }
-                    }
                 }
-            }
-        };
-        *last_view.borrow_mut() = view.clone();
-        view
+        }
     });
     view()
 }

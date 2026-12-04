@@ -5,9 +5,14 @@ use crate::{
         entry::Entry,
         folder::{self, Folder},
     },
-    vault::{Records, Result, Vault, VaultError},
+    vault::{Result, Vault, VaultError},
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
+
+pub(super) struct RecordSnapshot {
+    pub(super) entries: Arc<Vec<Entry>>,
+    pub(super) folders: Arc<Vec<Folder>>,
+}
 
 impl Vault {
     /// Cheap invalidation token for derived UI metadata. Not a durable revision.
@@ -27,18 +32,30 @@ impl Vault {
         &self.folders
     }
 
-    // Recovery may replace either collection. Retain the complete readable view
-    // for shared operations, without rolling back reserved intents or witnesses.
-    fn shared_snapshot(&self) -> Option<Records> {
-        self.sync_state().is_some().then(|| Records {
+    pub(super) fn entries_mut(&mut self) -> &mut Vec<Entry> {
+        Arc::make_mut(&mut self.entries)
+    }
+
+    pub(super) fn folders_mut(&mut self) -> &mut Vec<Folder> {
+        Arc::make_mut(&mut self.folders)
+    }
+
+    pub(super) fn record_snapshot(&self) -> RecordSnapshot {
+        RecordSnapshot {
             entries: self.entries.clone(),
             folders: self.folders.clone(),
-        })
+        }
+    }
+
+    // Recovery may replace either collection. Retain the complete readable view
+    // for shared operations, without rolling back reserved intents or witnesses.
+    fn shared_snapshot(&self) -> Option<RecordSnapshot> {
+        self.sync_state().is_some().then(|| self.record_snapshot())
     }
 
     pub(super) fn commit_edit(
         &mut self,
-        shared: Option<Records>,
+        shared: Option<RecordSnapshot>,
         undo_local: impl FnOnce(&mut Self),
     ) -> Result<()> {
         self.records_changed();
@@ -74,16 +91,16 @@ impl Vault {
             .position(|item| item.id == entry.id)
             .unwrap_or(self.entries.len());
         let previous = if index == self.entries.len() {
-            self.entries.push(entry);
+            self.entries_mut().push(entry);
             None
         } else {
-            Some(std::mem::replace(&mut self.entries[index], entry))
+            Some(std::mem::replace(&mut self.entries_mut()[index], entry))
         };
         self.commit_edit(shared, move |vault| {
             if let Some(entry) = previous {
-                vault.entries[index] = entry;
+                vault.entries_mut()[index] = entry;
             } else {
-                vault.entries.remove(index);
+                vault.entries_mut().remove(index);
             }
         })
     }
@@ -93,7 +110,7 @@ impl Vault {
         let shared = self.shared_snapshot();
         let mut removed = Vec::new();
         let mut index = 0;
-        self.entries.retain_mut(|entry| {
+        self.entries_mut().retain_mut(|entry| {
             let keep = entry.id != id;
             if !keep {
                 removed.push((index, std::mem::take(entry)));
@@ -103,7 +120,7 @@ impl Vault {
         });
         self.commit_edit(shared, move |vault| {
             for (index, entry) in removed {
-                vault.entries.insert(index, entry);
+                vault.entries_mut().insert(index, entry);
             }
         })
     }
@@ -116,16 +133,16 @@ impl Vault {
             .position(|item| item.id == folder.id)
             .unwrap_or(self.folders.len());
         let previous = if index == self.folders.len() {
-            self.folders.push(folder);
+            self.folders_mut().push(folder);
             None
         } else {
-            Some(std::mem::replace(&mut self.folders[index], folder))
+            Some(std::mem::replace(&mut self.folders_mut()[index], folder))
         };
         let undo = move |vault: &mut Self| {
             if let Some(folder) = previous {
-                vault.folders[index] = folder;
+                vault.folders_mut()[index] = folder;
             } else {
-                vault.folders.remove(index);
+                vault.folders_mut().remove(index);
             }
         };
         if let Err(error) = folder::validate(&self.folders, &self.entries) {
@@ -152,7 +169,7 @@ impl Vault {
         let shared = self.shared_snapshot();
         let previous = self.folders.clone();
         let mut assignments = Vec::new();
-        for (index, entry) in self.entries.iter_mut().enumerate() {
+        for (index, entry) in self.entries_mut().iter_mut().enumerate() {
             if entry
                 .folder_id
                 .as_ref()
@@ -164,11 +181,12 @@ impl Vault {
                 ));
             }
         }
-        self.folders.retain(|folder| !removed.contains(&folder.id));
+        self.folders_mut()
+            .retain(|folder| !removed.contains(&folder.id));
         self.commit_edit(shared, move |vault| {
             vault.folders = previous;
             for (index, folder) in assignments {
-                vault.entries[index].folder_id = folder;
+                vault.entries_mut()[index].folder_id = folder;
             }
         })
     }
@@ -178,11 +196,11 @@ impl Vault {
         let shared = self.shared_snapshot();
         let entry_count = self.entries.len();
         let folder_count = self.folders.len();
-        self.folders.extend_from_slice(folders);
-        self.entries.extend_from_slice(entries);
+        self.folders_mut().extend_from_slice(folders);
+        self.entries_mut().extend_from_slice(entries);
         self.commit_edit(shared, move |vault| {
-            vault.entries.truncate(entry_count);
-            vault.folders.truncate(folder_count);
+            vault.entries_mut().truncate(entry_count);
+            vault.folders_mut().truncate(folder_count);
         })
     }
 }
@@ -191,11 +209,11 @@ impl Vault {
 impl Vault {
     pub(crate) fn test_entries_mut(&mut self) -> &mut Vec<Entry> {
         self.records_changed();
-        &mut self.entries
+        self.entries_mut()
     }
 
     pub(crate) fn test_folders_mut(&mut self) -> &mut Vec<Folder> {
         self.records_changed();
-        &mut self.folders
+        self.folders_mut()
     }
 }

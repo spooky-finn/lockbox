@@ -169,6 +169,12 @@ fn lock_flushes_inflight_save_and_newer_input_before_releasing_the_vault() {
         set_field(state, Field::Title, "Final edit before lock".into());
         runtime::lock(None);
         assert!(matches!(&*state.peek(), Screen::Locked(_)));
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        while matches!(&*state.peek(), Screen::Locked(form) if form.lock_flushing()) {
+            assert!(Instant::now() < until, "lock did not finish");
+            runtime::tick();
+            std::thread::yield_now();
+        }
         let reopened = Vault::open(path, &password).unwrap();
         assert_eq!(reopened.entries()[0].title, "Final edit before lock");
         runtime::tick();
@@ -210,6 +216,12 @@ fn worker_results_open_the_vault_and_report_task_or_worker_failure() {
     });
     update(&mut dom, |_| runtime::lock(None));
     update(&mut dom, |state| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(&*state.peek(), Screen::Locked(form) if form.lock_flushing()) {
+            assert!(Instant::now() < deadline, "lock did not finish");
+            runtime::poll_workers();
+            std::thread::yield_now();
+        }
         crate::desktop::context::edit_locked(state, |form| {
             form.pending = Some(Worker::ready(Err("wrong password".into())))
         });

@@ -14,7 +14,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -48,6 +48,10 @@ pub(crate) fn use_runtime() -> Session {
 
     // Wry delivers events for all windows: act only on our own.
     let own_window = dioxus::desktop::window().id();
+    let closing = use_hook(|| Rc::new(Cell::new(false)));
+    #[cfg(target_os = "macos")]
+    let native_quit = use_hook(|| Rc::new(crate::desktop::native_quit::Window::register()));
+    let native_close = closing.clone();
     dioxus::desktop::use_wry_event_handler(move |event, _| {
         use dioxus::desktop::tao::event::{Event, WindowEvent};
 
@@ -56,13 +60,25 @@ pub(crate) fn use_runtime() -> Session {
                 window_id,
                 event: WindowEvent::CloseRequested,
                 ..
-            } if *window_id == own_window => lock(None),
-            Event::LoopDestroyed => lock(None),
+            } if *window_id == own_window => {
+                native_close.set(true);
+                lock(None);
+                if lock_flush_pending() {
+                    dioxus::desktop::window()
+                        .set_close_behavior(dioxus::desktop::WindowCloseBehaviour::WindowHides);
+                }
+            }
             _ => {}
         }
     });
-    // The focused window handles commands from the shared menu bar.
+    // Quit applies to all windows. Other menu commands follow keyboard focus.
+    let menu_close = closing.clone();
     dioxus::desktop::use_muda_event_handler(move |event| {
+        if event.id().as_ref() == crate::desktop::window::QUIT {
+            menu_close.set(true);
+            lock(None);
+            return;
+        }
         if !dioxus::desktop::window().is_focused() {
             return;
         }
@@ -80,18 +96,52 @@ pub(crate) fn use_runtime() -> Session {
     });
     use_future(move || {
         let save_wake = save_wake.clone();
+        let closing = closing.clone();
+        #[cfg(target_os = "macos")]
+        let native_quit = native_quit.clone();
         async move {
             loop {
                 // Saves can wake the runtime early. The timeout still drives
                 // inactivity checks and polls for other workers.
                 let _ =
                     tokio::time::timeout(Duration::from_millis(100), save_wake.notified()).await;
+                #[cfg(target_os = "macos")]
+                let native_pending = crate::desktop::native_quit::Window::pending();
+                #[cfg(not(target_os = "macos"))]
+                let native_pending = false;
+                if native_pending && !closing.replace(true) {
+                    lock(None);
+                }
                 tick();
-                crate::desktop::links::present_invitation();
+                if closing.get() {
+                    if !lock_flush_pending() {
+                        #[cfg(target_os = "macos")]
+                        if native_pending {
+                            native_quit.finish();
+                            return;
+                        }
+                        let window = dioxus::desktop::window();
+                        window.set_close_behavior(
+                            dioxus::desktop::WindowCloseBehaviour::WindowCloses,
+                        );
+                        window.close();
+                        return;
+                    }
+                } else {
+                    crate::desktop::links::present_invitation();
+                }
             }
         }
     });
     state
+}
+
+fn lock_flush_pending() -> bool {
+    let pending =
+        |state: Session| matches!(&*state.peek(), Screen::Locked(form) if form.lock_flushing());
+    pending(consume_context::<Session>())
+        || try_consume_context::<Signal<crate::desktop::tabs::Tabs>>()
+            .is_some_and(|tabs| tabs.peek().sessions.iter().copied().any(pending))
 }
 
 pub(crate) fn tick() {
@@ -123,17 +173,41 @@ pub(crate) fn tick() {
     }
 }
 
-/// Returns true when the rest of the session must wait for the live vault.
-fn tick_draft_save(mut state: Session) -> bool {
+/// Returns true when vault commands must wait for the live vault.
+pub(crate) fn tick_vault_writer(mut state: Session) -> bool {
     let reply = match &*state.peek() {
         Screen::Unlocked(u) => u.try_save_reply(),
         Screen::Locked(_) => None,
     };
     if let Some(reply) = reply {
         let interrupted = reply.is_err();
-        if let Screen::Unlocked(u) = &mut *state.write() {
+        let mut screen = state.write();
+        if let Screen::Unlocked(u) = &mut *screen {
+            let syncing = u.committing_sync();
+            let previous_icon = syncing.then(|| u.vault.icon().cloned()).flatten();
             u.accept_save_reply(reply);
+            if syncing && !interrupted {
+                cache_synced_profile(u, previous_icon.as_ref() != u.vault.icon());
+            }
+            if !interrupted && u.sharing.take_profile_refresh() {
+                let mut settings = consume_context::<Signal<Settings>>();
+                u.error = settings
+                    .write()
+                    .remember_profile(
+                        u.vault.path().to_path_buf(),
+                        u.vault
+                            .profile_summary()
+                            .map(|profile| profile.space_name.to_owned()),
+                    )
+                    .err()
+                    .or_else(|| u.error.take());
+                cache_synced_profile(u, true);
+            }
+            if let Some(form) = u.deleted_vault.take() {
+                *screen = Screen::Locked(form);
+            }
         }
+        drop(screen);
         if interrupted {
             lock(None);
             return true;
@@ -148,8 +222,7 @@ fn tick_draft_save(mut state: Session) -> bool {
 }
 
 fn tick_session(mut state: Session) {
-    // Only the writer holds the real vault while a draft save is in flight.
-    if tick_draft_save(state) {
+    if tick_vault_writer(state) {
         return;
     }
 
@@ -164,64 +237,50 @@ fn tick_session(mut state: Session) {
 
     if pending {
         poll_session(state);
+        if matches!(&*state.peek(), Screen::Unlocked(workspace) if workspace.saving_draft()) {
+            return;
+        }
     }
     {
         let pairing_tick = matches!(&*state.peek(), Screen::Unlocked(u) if u.sharing.links.needs_tick(&u.vault, u.is_editing()));
         if pairing_tick {
-            state.with_mut(|screen| {
-                if let Screen::Unlocked(workspace) = screen
-                    && workspace.tick_pairing(unix_now())
-                {
-                    let mut settings = consume_context::<Signal<Settings>>();
-                    workspace.error = settings
-                        .write()
-                        .remember_profile(
-                            workspace.vault.path().to_path_buf(),
-                            workspace
-                                .vault
-                                .profile_summary()
-                                .map(|profile| profile.space_name.to_owned()),
-                        )
-                        .err();
-                }
-            });
+            if let Screen::Unlocked(workspace) = &mut *state.write()
+                && let Err(error) = workspace.request_pairing_tick(unix_now())
+            {
+                workspace.error = Some(error);
+            }
+            return;
         }
         // Avoid notifying the whole UI at 10 Hz while the network worker waits.
-        let should_tick = matches!(&*state.peek(), Screen::Unlocked(u) if !u.sharing.joining && !u.vault.pairing_waits_to_join() && u.sync.needs_tick_for(&u.vault, u.is_editing()));
+        let should_tick = matches!(&*state.peek(), Screen::Unlocked(u)
+            if !u.sharing.joining && !u.vault.pairing_waits_to_join()
+                && u.sync.needs_tick_for(&u.vault, u.is_editing()));
 
         if should_tick {
-            state.with_mut(|screen| {
-                if let Screen::Unlocked(workspace) = screen {
-                    let editing = workspace.is_editing();
-                    let previous_icon = workspace.vault.icon().cloned();
+            if let Screen::Unlocked(workspace) = &mut *state.write()
+                && let Err(error) = workspace.request_sync()
+            {
+                workspace.error = Some(error);
+            }
+        }
+    }
+}
 
-                    if let Some(error) = workspace.sync.tick(&mut workspace.vault, editing) {
-                        workspace.error = Some(error);
-                    }
-                    if previous_icon.as_ref() != workspace.vault.icon() {
-                        let mut settings = consume_context::<Signal<Settings>>();
-                        if let Err(error) = settings.write().cache_vault_icon(&workspace.vault) {
-                            workspace.error = Some(error);
-                        }
-                    }
-                    if let Some(profile) = workspace.vault.profile_summary() {
-                        let mut settings = consume_context::<Signal<Settings>>();
-                        let path = workspace.vault.path();
-                        let changed = settings
-                            .peek()
-                            .config
-                            .space_names
-                            .get(path)
-                            .is_none_or(|name| name != profile.space_name);
-                        if changed
-                            && let Err(error) =
-                                settings.write().cache_space_name(path, profile.space_name)
-                        {
-                            workspace.error = Some(error);
-                        }
-                    }
-                }
-            });
+fn cache_synced_profile(workspace: &mut crate::desktop::workspace::Unlocked, icon_changed: bool) {
+    let mut settings = consume_context::<Signal<Settings>>();
+    if icon_changed && let Err(error) = settings.write().cache_vault_icon(&workspace.vault) {
+        workspace.error = Some(error);
+    }
+    if let Some(profile) = workspace.vault.profile_summary() {
+        let path = workspace.vault.path();
+        let changed = settings
+            .peek()
+            .config
+            .space_names
+            .get(path)
+            .is_none_or(|name| name != profile.space_name);
+        if changed && let Err(error) = settings.write().cache_space_name(path, profile.space_name) {
+            workspace.error = Some(error);
         }
     }
 }
@@ -231,7 +290,7 @@ pub(crate) fn lock(reason: Option<&str>) {
     let settings = consume_context::<Signal<Settings>>();
     let hardware = consume_context::<BiometricProvider>();
     let native = consume_context::<SecurityHandle>();
-    state.write().lock(
+    state.write().request_lock(
         &settings.peek(),
         &*hardware.0,
         &mut native.borrow_mut(),
@@ -241,7 +300,7 @@ pub(crate) fn lock(reason: Option<&str>) {
         for (index, session) in tabs.peek().sessions.iter().enumerate() {
             if index != tabs.peek().active {
                 let mut session = *session;
-                session.write().lock(
+                session.write().request_lock(
                     &settings.peek(),
                     &*hardware.0,
                     &mut native.borrow_mut(),
@@ -305,7 +364,22 @@ fn poll_session(mut state: Session) {
             let language = settings.peek().config.language;
             let ordinary_unlock = form.mode == Mode::Open && !form.recovering;
 
-            if let Some(opened) = form.poll(hardware.for_language(language)) {
+            let opened = form.poll(hardware.for_language(language));
+            if let Some(change) = form.lock_file_change.take() {
+                use crate::access::auth::LockedFileChange;
+                let result = match change {
+                    LockedFileChange::Rename { from, to } => {
+                        settings.write().rename_local_vault(&from, &to)
+                    }
+                    LockedFileChange::Delete { path, id } => {
+                        settings.write().forget_local_vault(&path, &id)
+                    }
+                };
+                if let Err(error) = result {
+                    form.error = Some(error);
+                }
+            }
+            if let Some(opened) = opened {
                 screen.open(
                     opened,
                     &mut settings.write(),
@@ -345,7 +419,7 @@ pub(crate) fn copy(field: CopyField) -> bool {
         let Screen::Unlocked(workspace) = &*screen else {
             return false;
         };
-        if workspace.saving_draft() {
+        if workspace.saving_draft() && !workspace.committing_sync() {
             return false;
         }
         let Some(entry) = workspace.selected_entry() else {

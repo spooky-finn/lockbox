@@ -2,6 +2,7 @@ use crate::{
     desktop::test_support::{add, reopen, unlocked},
     records::{
         entry::{Entry, Totp, TotpAlgorithm},
+        folder::Folder,
         import::*,
     },
     vault::{
@@ -71,6 +72,7 @@ fn run_import(unlocked: &mut Unlocked, path: &std::path::Path, password: &str) {
     while unlocked.import.busy() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
         unlocked.poll_import();
+        unlocked.complete_background_save();
     }
     assert!(!unlocked.import.busy());
 }
@@ -168,6 +170,10 @@ fn result_waits_while_an_entry_is_being_edited() {
 
     unlocked.draft = None;
     unlocked.poll_import();
+    assert!(unlocked.import.busy());
+    assert!(unlocked.vault.entries().is_empty());
+
+    unlocked.complete_background_save();
     assert!(!unlocked.import.busy());
     assert_eq!(unlocked.vault.entries().len(), 2);
 }
@@ -198,13 +204,13 @@ fn failed_batch_is_rolled_back_and_retry_completes() {
     let tmp = unlocked.vault.path().with_extension("lbx.tmp");
     std::fs::create_dir(&tmp).unwrap();
 
-    let error = unlocked.import_records(&records).unwrap_err();
+    let error = import_records(&mut unlocked.vault, &records).unwrap_err();
     assert!(error.starts_with("Imported 0 of 2 entries"), "{error}");
     assert!(unlocked.vault.entries().is_empty());
     assert!(unlocked.vault.folders().is_empty());
 
     std::fs::remove_dir(tmp).unwrap();
-    let summary = unlocked.import_records(&records).unwrap();
+    let summary = import_records(&mut unlocked.vault, &records).unwrap();
     assert_eq!(summary.entries, 2);
     assert_eq!(reopen(&unlocked).entries.len(), 2);
 }

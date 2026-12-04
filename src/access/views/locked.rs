@@ -49,7 +49,7 @@ pub(crate) fn LockedView() -> Element {
         .as_ref()
         .and_then(|id| preferences.config.vault_icons.get(id))
         .filter(|icon| icon.valid());
-    let (previous, next) = if base_unlock {
+    let (previous, next) = if base_unlock && !locked.lock_flushing() {
         profiles::adjacent_profiles(
             &preferences,
             locked.path.as_deref(),
@@ -72,7 +72,12 @@ pub(crate) fn LockedView() -> Element {
     };
     let ready = identity_setup
         || create_password
-        || !create && locked.path.as_ref().is_some_and(|path| path.is_file());
+        || !create
+            && if locked.lock_flushing() {
+                locked.vault_id.is_some()
+            } else {
+                locked.path.as_ref().is_some_and(|path| path.is_file())
+            };
     let touch_id = ready && !create && locked.touch_id.is_some();
     let filename = locked
         .space_name

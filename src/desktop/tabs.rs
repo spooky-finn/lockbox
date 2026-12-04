@@ -45,8 +45,8 @@ impl Tabs {
 pub(crate) fn activate(index: usize) {
     let state = consume_context::<Session>();
     // Unlock and native import operations must finish before moving their session.
-    if matches!(&*state.peek(), Screen::Locked(f) if f.busy())
-        || matches!(&*state.peek(), Screen::Unlocked(u) if u.import.busy())
+    if matches!(&*state.peek(), Screen::Locked(f) if f.busy() && !f.lock_flushing())
+        || matches!(&*state.peek(), Screen::Unlocked(u) if u.import.reading())
     {
         return;
     }
@@ -64,8 +64,8 @@ pub(crate) fn activate(index: usize) {
 
 pub(crate) fn new_tab() {
     let state = consume_context::<Session>();
-    if matches!(&*state.peek(), Screen::Locked(f) if f.busy())
-        || matches!(&*state.peek(), Screen::Unlocked(u) if u.import.busy())
+    if matches!(&*state.peek(), Screen::Locked(f) if f.busy() && !f.lock_flushing())
+        || matches!(&*state.peek(), Screen::Unlocked(u) if u.import.reading())
     {
         return;
     }
@@ -188,8 +188,8 @@ pub(crate) fn TabBar() -> Element {
     let preferences = settings.read();
     let tabs = tabs.read();
     let active = tabs.sessions[tabs.active].read();
-    let busy = matches!(&*active, Screen::Locked(f) if f.busy())
-        || matches!(&*active, Screen::Unlocked(u) if u.import.busy());
+    let busy = matches!(&*active, Screen::Locked(f) if f.busy() && !f.lock_flushing())
+        || matches!(&*active, Screen::Unlocked(u) if u.import.reading());
     rsx! {
         nav { class: if cfg!(target_os = "macos") { "space-tabs macos" } else { "space-tabs" }, aria_label: language.text(Text::YourSpaces),
             if cfg!(target_os = "macos") {

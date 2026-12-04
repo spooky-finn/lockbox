@@ -5,7 +5,7 @@ use crate::records::dialogs;
 
 use crate::{
     desktop::{
-        context::{Clock, Session, edit_unlocked},
+        context::{Clock, Session, edit_unlocked, edit_workspace_ui},
         runtime,
         security::CopyField,
         session::Screen,
@@ -57,10 +57,10 @@ pub(crate) fn EntryView() -> Element {
             div { class: "detail-heading", title: language.text(Text::RecordReadHint),
                 span { class: "sr-only", {language.text(Text::RecordReadHint)} }
                 EntryIcon { title: entry.title.clone(), slug: entry.icon.clone(), url: entry.url.clone(), large: true }
-                div { class: "detail-title", h1 { button { class: "quiet copy-value title-value", aria_label: language.text(Text::CopyTitle), title: language.text(Text::CopyTitle), onclick: move |_| queue_copy(state, copied, pending_copy, CopyField::Title), ondoubleclick: move |_| { cancel_copy(pending_copy); edit_unlocked(state, |u| u.edit_field(Field::Title)); }, "{entry.title}" } } if title_copied { span { class: "copy-indicator", role: "status", {language.text(Text::Copied)} } } }
+                div { class: "detail-title", h1 { button { class: "quiet copy-value title-value", aria_label: language.text(Text::CopyTitle), title: language.text(Text::CopyTitle), onclick: move |_| queue_copy(state, copied, pending_copy, CopyField::Title), ondoubleclick: move |_| { cancel_copy(pending_copy); edit_workspace_ui(state, |u| u.edit_field(Field::Title)); }, "{entry.title}" } } if title_copied { span { class: "copy-indicator", role: "status", {language.text(Text::Copied)} } } }
                 div { class: "actions entry-actions",
                     IconButton { class: "quiet", icon: Icon::Clock, label: language.text(Text::RecordHistory), onclick: move |_| edit_unlocked(state, |u| u.open_records_page(crate::desktop::workspace::Page::History)) }
-                    IconButton { class: "quiet", icon: Icon::Edit, label: language.text(Text::Edit), disabled: unlocked.vault.signing_error().is_some(), onclick: move |_| edit_unlocked(state, |u| u.start_edit()) }
+                    IconButton { class: "quiet", icon: Icon::Edit, label: language.text(Text::Edit), disabled: unlocked.vault.signing_error().is_some(), onclick: move |_| edit_workspace_ui(state, |u| u.start_edit()) }
                     IconButton { class: "danger quiet entry-trash-trigger", icon: Icon::Trash, label: language.text(Text::Delete), disabled: unlocked.vault.signing_error().is_some(), onclick: move |_| edit_unlocked(state, |u| u.confirm_delete = true) }
                 }
             }
@@ -68,7 +68,7 @@ pub(crate) fn EntryView() -> Element {
                 div { class: "field-row",
                     FieldLabel { icon: Icon::User, text: language.text(Text::Username2) }
                     dd {
-                        button { class: "quiet copy-value field-value", ondoubleclick: move |_| { cancel_copy(pending_copy); edit_unlocked(state, |u| u.edit_field(Field::Username)); }, aria_label: language.text(Text::CopyUsername), title: language.text(Text::CopyUsername), onclick: move |_| queue_copy(state, copied, pending_copy, CopyField::Username),
+                        button { class: "quiet copy-value field-value", ondoubleclick: move |_| { cancel_copy(pending_copy); edit_workspace_ui(state, |u| u.edit_field(Field::Username)); }, aria_label: language.text(Text::CopyUsername), title: language.text(Text::CopyUsername), onclick: move |_| queue_copy(state, copied, pending_copy, CopyField::Username),
                             if entry.username.is_empty() { span { class: "muted", "—" } } else { "{entry.username}" }
                         }
                         if username_copied { span { class: "copy-indicator", role: "status", {language.text(Text::Copied)} } }
@@ -77,13 +77,13 @@ pub(crate) fn EntryView() -> Element {
                 div { class: "field-row",
                     FieldLabel { icon: Icon::Key, text: language.text(Text::Password) }
                     dd {
-                        button { class: "quiet copy-value field-value", ondoubleclick: move |_| { cancel_copy(pending_copy); edit_unlocked(state, |u| u.edit_field(Field::Password)); }, aria_label: language.text(Text::CopyPassword), title: language.text(Text::CopyPassword), onclick: move |_| queue_copy(state, copied, pending_copy, CopyField::Password),
+                        button { class: "quiet copy-value field-value", ondoubleclick: move |_| { cancel_copy(pending_copy); edit_workspace_ui(state, |u| u.edit_field(Field::Password)); }, aria_label: language.text(Text::CopyPassword), title: language.text(Text::CopyPassword), onclick: move |_| queue_copy(state, copied, pending_copy, CopyField::Password),
                             code { class: "password-value", "{password}" }
                         }
                         IconButton { class: "quiet", label: if unlocked.show_password { language.text(Text::HidePassword) } else { language.text(Text::ShowPassword) },
                             icon: if unlocked.show_password { Icon::EyeOff } else { Icon::Eye },
                             pressed: Some(unlocked.show_password),
-                            onclick: move |_| edit_unlocked(state, |u| u.show_password = !u.show_password),
+                            onclick: move |_| edit_workspace_ui(state, |u| u.show_password = !u.show_password),
                         }
                         if password_copied { span { class: "copy-indicator", role: "status", {language.text(Text::Copied)} } }
                     }
@@ -171,7 +171,7 @@ fn finish_trash_confirmation(state: Session, confirm: bool) {
         let _ = document::eval("document.getElementById('entry-trash-dialog')?.close()");
         u.confirm_delete = false;
         if confirm {
-            u.error = u.delete_selected().err();
+            u.request_delete_selected();
         }
     });
 }

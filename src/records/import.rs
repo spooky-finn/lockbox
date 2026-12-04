@@ -1,16 +1,14 @@
 //! Importing another vault file into the unlocked vault.
 //!
-//! Decryption (Argon2id) runs in a session worker; the merge is saved on the UI
-//! thread through the regular `save_changes` path, so shared profiles journal
-//! and sign it like any other edit. The source file is only read.
+//! Decryption runs in a session worker. The merge uses the same background
+//! vault writer as other edits, including signing for shared profiles. The
+//! source file is only read.
 
 use crate::{
     desktop::workspace::Unlocked,
     platform::jobs::Worker,
     records::{
         batches::{BATCH_MUTATIONS, entry_batches},
-        entry::Entry,
-        folder::Folder,
         import_plan as import,
     },
     vault::{Records, Vault},
@@ -25,10 +23,15 @@ pub(crate) struct VaultImport {
     pub password: Zeroizing<String>,
     pub notice: Option<String>,
     job: Option<Worker<Result<Records, String>>>,
+    merging: bool,
 }
 
 impl VaultImport {
     pub fn busy(&self) -> bool {
+        self.reading() || self.merging
+    }
+
+    pub fn reading(&self) -> bool {
         self.job.is_some()
     }
 
@@ -112,73 +115,78 @@ impl Unlocked {
 
     /// Applies a finished job once no entry or folder draft is open.
     pub(crate) fn poll_import(&mut self) {
-        if !self.import.needs_poll() || self.is_editing() {
+        if !self.import.needs_poll() || self.is_editing() || self.saving_draft() {
             return;
         }
 
         let Some(mut job) = self.import.job.take() else {
             return;
         };
-        let result = match job.take() {
-            Some(Ok(result)) => result.map_err(|error| format!("Could not import: {error}")),
-            _ => Err("Could not read the vault to import".to_owned()),
-        };
-
-        match result.and_then(|records| self.import_records(&records)) {
-            Ok(summary) => {
-                self.import.notice = Some(summary.notice());
-                self.import.path = None;
+        let records = match job.take() {
+            Some(Ok(Ok(records))) => records,
+            Some(Ok(Err(error))) => {
+                self.error = Some(format!("Could not import: {error}"));
+                return;
             }
+            _ => {
+                self.error = Some("Could not read the vault to import".to_owned());
+                return;
+            }
+        };
+        match self.request_vault_result(
+            move |vault| import_records(vault, &records),
+            |workspace, result| {
+                workspace.import.merging = false;
+                match result {
+                    Ok(summary) => {
+                        if summary.entries > 0 || summary.folders > 0 {
+                            workspace.sync.saved();
+                            workspace.search.clear();
+                        }
+                        workspace.import.notice = Some(summary.notice());
+                        workspace.import.path = None;
+                    }
+                    Err(error) => workspace.error = Some(error),
+                }
+            },
+        ) {
+            Ok(()) => self.import.merging = true,
             Err(error) => self.error = Some(error),
         }
     }
+}
 
-    /// Appends the source records in batches. A failed batch is rolled back;
-    /// earlier batches stay saved and a repeated import skips them as duplicates.
-    pub(crate) fn import_records(&mut self, records: &Records) -> Result<Summary, String> {
-        if self.is_editing() {
-            return Err("Finish editing before importing".into());
-        }
+/// A failed batch rolls back. Repeating the import skips earlier saved batches.
+fn import_records(vault: &mut Vault, records: &Records) -> Result<Summary, String> {
+    let plan = import::plan(
+        vault.folders(),
+        vault.entries(),
+        &records.folders,
+        &records.entries,
+        vault.sync_state().is_some(),
+    );
+    let total = plan.entries.len();
+    let mut saved = 0;
 
-        let plan = import::plan(
-            self.vault.folders(),
-            self.vault.entries(),
-            &records.folders,
-            &records.entries,
-            self.vault.sync_state().is_some(),
-        );
-        let total = plan.entries.len();
-        let mut saved = 0;
-
-        for batch in plan.folders.chunks(BATCH_MUTATIONS) {
-            self.save_batch(batch, &[])
-                .map_err(|error| partial(saved, total, &error))?;
-        }
-
-        for batch in entry_batches(&plan.entries) {
-            self.save_batch(&[], batch)
-                .map_err(|error| partial(saved, total, &error))?;
-            saved += batch.len();
-        }
-
-        if total > 0 || !plan.folders.is_empty() {
-            self.sync.saved();
-            self.search.clear();
-        }
-
-        Ok(Summary {
-            entries: total,
-            folders: plan.folders.len(),
-            skipped: plan.skipped,
-            invalid: plan.invalid,
-        })
+    for batch in plan.folders.chunks(BATCH_MUTATIONS) {
+        vault
+            .append_records(batch, &[])
+            .map_err(|error| partial(saved, total, &error.to_string()))?;
     }
 
-    fn save_batch(&mut self, folders: &[Folder], entries: &[Entry]) -> Result<(), String> {
-        self.vault
-            .append_records(folders, entries)
-            .map_err(|error| error.to_string())
+    for batch in entry_batches(&plan.entries) {
+        vault
+            .append_records(&[], batch)
+            .map_err(|error| partial(saved, total, &error.to_string()))?;
+        saved += batch.len();
     }
+
+    Ok(Summary {
+        entries: total,
+        folders: plan.folders.len(),
+        skipped: plan.skipped,
+        invalid: plan.invalid,
+    })
 }
 
 fn partial(saved: usize, total: usize, error: &str) -> String {

@@ -102,7 +102,7 @@ fn offers_responses_and_receipts_survive_restart_and_exact_retries() {
     assert_eq!(guest.profile_summary().unwrap().space_name, "Test space");
     let mut entry = Entry::new();
     entry.title = "Post admission edit".into();
-    guest.entries.push(entry);
+    guest.entries_mut().push(entry);
     guest.save_changes().unwrap();
     let event_count = guest.sync_state().unwrap().objects.len();
     guest.join_invitation(receipt).unwrap();

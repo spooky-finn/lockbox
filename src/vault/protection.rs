@@ -5,6 +5,8 @@ use crate::{
     sync::protocol::Hash,
     vault::{
         anchor::{self, Error, FileGeneration, Reconciliation, Result, Witness},
+        file::flush_vault,
+        lease::ExclusiveFile,
         witness::{WitnessLease, WitnessStore},
     },
 };
@@ -47,6 +49,7 @@ impl Protection {
         generation: FileGeneration,
         digest: Hash,
         path: &Path,
+        file_lease: Option<&ExclusiveFile>,
     ) -> Result<Self> {
         let mut protection = Self {
             store,
@@ -59,7 +62,7 @@ impl Protection {
         };
         // A second live copy cannot acquire a second signer. Other witness
         // failures preserve readable contents and are retried explicitly later.
-        if let Err(Error::InUse) = protection.ensure_ready(path) {
+        if let Err(Error::InUse) = protection.ensure_ready(path, file_lease) {
             return Err(Error::InUse);
         }
 
@@ -70,28 +73,38 @@ impl Protection {
         self.file.is_some()
     }
 
-    pub(super) fn ensure_ready(&mut self, path: &Path) -> Result<()> {
+    pub(super) fn ensure_ready(
+        &mut self,
+        path: &Path,
+        file_lease: Option<&ExclusiveFile>,
+    ) -> Result<()> {
         if self.file.is_none() {
             self.error = Some(Error::Unavailable);
             return Err(Error::Unavailable);
         }
 
-        self.checked(path).map(|_| ())
+        self.checked(path, file_lease).map(|_| ())
     }
 
-    pub(super) fn prepare_save(&mut self, path: &Path) -> Result<FileGeneration> {
-        let result = self.checked(path).and_then(|witness| witness.next());
+    pub(super) fn prepare_save(
+        &mut self,
+        path: &Path,
+        file_lease: Option<&ExclusiveFile>,
+    ) -> Result<FileGeneration> {
+        let result = self
+            .checked(path, file_lease)
+            .and_then(|witness| witness.next());
         self.error = result.as_ref().err().copied();
         result
     }
 
-    fn checked(&mut self, path: &Path) -> Result<Witness> {
-        let result = self.reconcile(path);
+    fn checked(&mut self, path: &Path, file_lease: Option<&ExclusiveFile>) -> Result<Witness> {
+        let result = self.reconcile(path, file_lease);
         self.error = result.as_ref().err().copied();
         result
     }
 
-    fn reconcile(&mut self, path: &Path) -> Result<Witness> {
+    fn reconcile(&mut self, path: &Path, file_lease: Option<&ExclusiveFile>) -> Result<Witness> {
         if self.lease.is_none() {
             self.lease = Some(self.store.acquire(self.device)?);
         }
@@ -116,13 +129,7 @@ impl Protection {
             Reconciliation::Advance(next) => {
                 // Synchronize the exact file and containing rename before making
                 // the witness prohibit recovery of the previous generation.
-                std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(path)
-                    .and_then(|file| file.sync_all())
-                    .map_err(|_| Error::Unavailable)?;
-                crate::vault::sync_dir(path).map_err(|_| Error::Unavailable)?;
+                flush_vault(path, file_lease).map_err(|_| Error::Unavailable)?;
                 lease.replace(saved, next)?;
                 Ok(next)
             }

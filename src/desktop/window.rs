@@ -16,6 +16,7 @@ use dioxus::prelude::*;
 pub(crate) const NEW_TAB: &str = "lockbox-new-tab";
 pub(crate) const CLOSE_TAB: &str = "lockbox-close-tab";
 pub(crate) const NEW_WINDOW: &str = "lockbox-new-window";
+pub(crate) const QUIT: &str = "lockbox-quit";
 
 /// Configuration of every lockbox window. The application menu is global on
 /// macOS, so only the first window installs it.
@@ -71,7 +72,16 @@ fn menu(language: Language) -> Menu {
             &PredefinedMenuItem::hide_others(None),
             &PredefinedMenuItem::show_all(None),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::quit(None),
+            &MenuItem::with_id(
+                QUIT,
+                if language == Language::Russian {
+                    "Завершить Lockbox"
+                } else {
+                    "Quit Lockbox"
+                },
+                true,
+                shortcut(Code::KeyQ),
+            ),
         ])?;
         file.append_items(&[
             &MenuItem::with_id(

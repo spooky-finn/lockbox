@@ -2,7 +2,7 @@
 use super::note::mask_spoilers;
 use crate::{
     desktop::{
-        context::{Session, edit_unlocked},
+        context::{Session, edit_unlocked, edit_workspace_ui},
         i18n::Text,
         session::Screen,
         widgets::{button::IconButton, identifier::Identifier, symbol::Icon},
@@ -27,10 +27,14 @@ pub(crate) fn RecordsView() -> Element {
     let state = use_context::<Session>();
     let mut revealed = use_signal(std::collections::BTreeSet::<String>::new);
     let mut confirm_erase = use_signal(|| false);
+    let last_view = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(rsx! {})));
     let screen = state.read();
     let Screen::Unlocked(u) = &*screen else {
         return rsx! {};
     };
+    if u.committing_sync() {
+        return last_view.borrow().clone();
+    }
     let trash = u.page == Page::Trash;
     let records = if trash {
         u.vault.trash().map(Records::Trash)
@@ -51,11 +55,11 @@ pub(crate) fn RecordsView() -> Element {
         Records::History(history) if u.selected.is_some() => history.len(),
         Records::History(_) => 0,
     };
-    rsx! {
+    let view = rsx! {
         article { class: if trash { "entry-detail" } else { "entry-detail record-history" },
             div { class: "detail-heading",
                 IconButton { class: "quiet", icon: Icon::ArrowLeft, label: language.text(Text::BackToVault),
-                    onclick: move |_| edit_unlocked(state, |u| u.page = Page::Vault),
+                    onclick: move |_| edit_workspace_ui(state, |u| u.page = Page::Vault),
                 }
                 h1 { {language.text(if trash { Text::Trash } else { Text::RecordHistory })} }
             }
@@ -182,7 +186,9 @@ pub(crate) fn RecordsView() -> Element {
                 }
             }
         }
-    }
+    };
+    *last_view.borrow_mut() = view.clone();
+    view
 }
 
 /// Closes the confirmation; only an explicit confirmation erases anything.

@@ -6,6 +6,7 @@ use crate::{
     sync::protocol::{Error, Machine, Projection, SpaceIcon, SyncState},
     vault::{Result, Vault, VaultError},
 };
+use std::sync::Arc;
 
 /// Verified receive candidate retained separately from the committed journal.
 /// A failed file write must not forget a known successor and resume old uploads.
@@ -15,8 +16,8 @@ pub(super) struct PendingExchange {
 }
 
 struct ReceivedView {
-    entries: Vec<Entry>,
-    folders: Vec<Folder>,
+    entries: Arc<Vec<Entry>>,
+    folders: Arc<Vec<Folder>>,
     shared_name: Option<String>,
     shared_icon: Option<SpaceIcon>,
 }
@@ -35,6 +36,34 @@ impl ReceivedView {
 }
 
 impl Vault {
+    /// Read the committed entry heads even when a separate receive candidate is
+    /// awaiting a durable retry. This is for comparing editor bases only.
+    pub(crate) fn committed_entry_heads(
+        &self,
+    ) -> Option<std::collections::BTreeMap<String, Vec<crate::sync::protocol::Revision>>> {
+        use crate::sync::protocol::EntityKind;
+        let profile = self.profile.as_ref()?;
+        let replay = Machine::replay_state(profile.sync.as_ref()?, &profile.sync_secret()).ok()?;
+        Some(
+            replay
+                .projection
+                .records
+                .into_iter()
+                .filter(|record| record.entity.kind == EntityKind::Entry)
+                .map(|record| {
+                    (
+                        record.entity.id,
+                        record
+                            .versions
+                            .into_iter()
+                            .map(|version| version.revision)
+                            .collect(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
     /// Verify into a candidate journal. Ordinary failed commits restore both
     /// journal and view, including when the new history is incomplete.
     pub(crate) fn receive_sync(&mut self, batch: crate::sync::transport::Download) -> Result<()> {
@@ -90,8 +119,8 @@ impl Vault {
         projection: Option<Projection>,
     ) -> Result<()> {
         let view = projection.map(|projection| ReceivedView {
-            entries: projection.entries(),
-            folders: projection.folders(),
+            entries: projection.entries().into(),
+            folders: projection.folders().into(),
             shared_name: projection.space_name,
             shared_icon: projection.space_icon,
         });

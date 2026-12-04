@@ -6,9 +6,9 @@ use crate::{
         i18n::{Text, use_language},
         session::Screen,
     },
-    sharing::views::{
-        role_text,
-        verification::{self, CopyTarget, DeviceVerification},
+    sharing::{
+        actions::LinkCopy,
+        views::{role_text, verification::DeviceVerification},
     },
     sync::protocol::{
         Error, Hash, Role,
@@ -39,98 +39,100 @@ enum Command {
 fn act(command: Command) {
     let state = consume_context::<Session>();
     let now = *(consume_context::<Clock>().0).peek();
-    let mut settings = consume_context::<Signal<crate::settings::state::Settings>>();
     edit_unlocked(state, |u| {
         if u.is_editing() || u.sharing.busy() {
             return;
         }
-        u.sharing.links.suspend();
-        u.error = (|| -> crate::vault::Result<()> {
-            match command {
-                Command::Create(role) => {
-                    if u.vault.has_invite_issuer() {
-                        u.vault.create_chat_link(now, u.sharing.links.days, role)?;
-                    } else {
-                        u.vault.create_link(now, u.sharing.links.days)?;
-                    }
+        if let Err(error) = u.request_sharing_command(
+            move |vault, sharing, sync| {
+                sharing.ready_link_copy = None;
+                sharing.copied_link = None;
+                sharing.links.suspend();
+                apply_link_command(command, vault, sharing, sync, now)?;
+                sharing.links.wake();
+                if !vault.pairing_waits_to_join()
+                    && vault.joining_link().is_some_and(|link| link.joined)
+                {
+                    sharing.mark_profile_refresh();
                 }
-                Command::Request | Command::Join(_) => {
-                    if let Command::Join(reviewed) = command {
-                        if reviewed != u.sharing.links.link {
-                            return Err(Error::InvalidInvitation.into());
-                        }
-                        u.vault.join_chat_link(&reviewed, now)?;
-                    } else {
-                        u.vault
-                            .request_link(&u.sharing.links.link, &u.sharing.links.code, now)?;
-                    }
-                    u.sharing.joining = true;
-                    u.sharing.links.link.clear();
-                    u.sharing.links.code.clear();
-                    u.sync.suspend();
-                }
-                Command::ApproveChat(reviewed) => {
-                    if ConfirmationLink::parse(&u.sharing.links.confirmation)? != reviewed {
-                        return Err(Error::InvalidInvitation.into());
-                    }
-                    u.sync.suspend();
-                    u.vault.approve_chat_link(&reviewed, now)?;
-                    u.sharing.links.confirmation.clear();
-                }
-                Command::Approve(session, request, role, verified) => {
-                    u.sync.suspend();
-                    u.vault
-                        .approve_link_request(session, request, role, verified, now)?;
-                }
-                Command::Reject(session, request) => {
-                    u.vault.reject_link_request(session, request)?
-                }
-                Command::Cancel(session) => u.vault.cancel_link(session)?,
-                Command::Consent(session) => {
-                    u.sync.suspend();
-                    u.vault.consent_link(session, now)?;
-                }
-                Command::Retry => u.vault.retry_pairing()?,
-                Command::Dismiss(session) => {
-                    let pending = u.vault.resolving_link().cloned();
-                    u.vault.dismiss_join_link(session)?;
-                    if let Some(pending) = pending {
-                        u.sharing.links.link = pending.reference.link();
-                        u.sharing.links.code = pending.code.to_string();
-                    } else {
-                        u.sharing.links.link.clear();
-                        u.sharing.links.code.clear();
-                    }
-                }
-                Command::Renew(session) => u.vault.renew_mailbox(session)?,
-                Command::Resume(session) => {
-                    u.vault
-                        .resume_managed_mailbox(session, &u.sharing.links.link)?;
-                    u.sharing.links.link.clear();
-                }
-                Command::Forget(session) => u.vault.forget_link(session)?,
-            }
-            Ok(())
-        })()
-        .err()
-        .map(|error| error.to_string());
-        if u.error.is_none() {
-            u.sharing.links.wake();
-            if !u.vault.pairing_waits_to_join()
-                && u.vault.joining_link().is_some_and(|link| link.joined)
-            {
-                u.error = settings
-                    .write()
-                    .remember_profile(
-                        u.vault.path().to_path_buf(),
-                        u.vault
-                            .profile_summary()
-                            .map(|profile| profile.space_name.to_owned()),
-                    )
-                    .err();
-            }
+                Ok(())
+            },
+            |workspace, result: crate::vault::Result<()>| {
+                workspace.error = result.err().map(|error| error.to_string());
+            },
+        ) {
+            u.error = Some(error);
         }
     });
+}
+
+fn apply_link_command(
+    command: Command,
+    vault: &mut crate::vault::Vault,
+    sharing: &mut crate::sharing::actions::Sharing,
+    sync: &mut crate::sync::scheduler::SpaceSync,
+    now: u64,
+) -> crate::vault::Result<()> {
+    match command {
+        Command::Create(role) => {
+            if vault.has_invite_issuer() {
+                vault.create_chat_link(now, sharing.links.days, role)?;
+            } else {
+                vault.create_link(now, sharing.links.days)?;
+            }
+        }
+        Command::Request | Command::Join(_) => {
+            if let Command::Join(reviewed) = command {
+                if reviewed != sharing.links.link {
+                    return Err(Error::InvalidInvitation.into());
+                }
+                vault.join_chat_link(&reviewed, now)?;
+            } else {
+                vault.request_link(&sharing.links.link, &sharing.links.code, now)?;
+            }
+            sharing.joining = true;
+            sharing.links.link.clear();
+            sharing.links.code.clear();
+            sync.suspend();
+        }
+        Command::ApproveChat(reviewed) => {
+            if ConfirmationLink::parse(&sharing.links.confirmation)? != reviewed {
+                return Err(Error::InvalidInvitation.into());
+            }
+            sync.suspend();
+            vault.approve_chat_link(&reviewed, now)?;
+            sharing.links.confirmation.clear();
+        }
+        Command::Approve(session, request, role, verified) => {
+            sync.suspend();
+            vault.approve_link_request(session, request, role, verified, now)?;
+        }
+        Command::Reject(session, request) => vault.reject_link_request(session, request)?,
+        Command::Cancel(session) => vault.cancel_link(session)?,
+        Command::Consent(session) => {
+            sync.suspend();
+            vault.consent_link(session, now)?;
+        }
+        Command::Retry => vault.retry_pairing()?,
+        Command::Dismiss(session) => {
+            let pending = vault.resolving_link().cloned();
+            vault.dismiss_join_link(session)?;
+            if let Some(pending) = pending {
+                sharing.links.link = pending.reference.link();
+                sharing.links.code = pending.code.to_string();
+            } else {
+                sharing.links.link.clear();
+                sharing.links.code.clear();
+            }
+        }
+        Command::Renew(session) => vault.renew_mailbox(session)?,
+        Command::Resume(session) => {
+            vault.resume_managed_mailbox(session, &sharing.links.link)?;
+            sharing.links.link.clear();
+        }
+        Command::Forget(session) => vault.forget_link(session)?,
+    }
+    Ok(())
 }
 
 #[component]
@@ -179,7 +181,12 @@ fn OwnerLinks(blocked: bool) -> Element {
                     button { disabled: blocked || checking || access_grant.read().is_empty(), onclick: move |_| {
                         edit_unlocked(state, |u| {
                             let grant = std::mem::take(&mut *access_grant.write());
-                            u.error = u.sharing.links.configure_issuer(&u.vault, &grant).err().map(|e|e.to_string());
+                            if let Err(error) = u.request_sharing_command(
+                                move |vault, sharing, _| sharing.links.configure_issuer(vault, &grant),
+                                |workspace, result| workspace.error = result.err().map(|error| error.to_string()),
+                            ) {
+                                u.error = Some(error);
+                            }
                         });
                     }, {language.text(if checking {Text::CheckingStorageGrant} else {Text::EnableAutomaticStorage})} }
                 }
@@ -219,7 +226,6 @@ fn OwnerLinks(blocked: bool) -> Element {
 fn LinkCard(session: Hash, blocked: bool) -> Element {
     let language = use_language();
     let state = use_context::<Session>();
-    let mut copied = use_signal(|| false);
     let screen = state.read();
     let Screen::Unlocked(u) = &*screen else {
         return rsx! {};
@@ -232,6 +238,10 @@ fn LinkCard(session: Hash, blocked: bool) -> Element {
         return rsx! {};
     };
     let ready = u.vault.link_ready(session);
+    let copied = u.sharing.copied_link.is_some_and(|target| {
+        matches!(target,
+        LinkCopy::Link(id) | LinkCopy::Code(id) if id == session)
+    });
     rsx! {
         div { class: "sharing-link-card stack",
             if let Some(closed) = &link.closed {
@@ -241,8 +251,8 @@ fn LinkCard(session: Hash, blocked: bool) -> Element {
                 if link.approval.is_none() {
                     p { role: "status", {language.text(if ready { Text::LinkReady } else { Text::LinkUploading })} }
                     div { class: "actions sharing-actions",
-                        button { class: "primary", disabled: blocked || !ready, onclick: move |_| copied.set(verification::copy(state, language, CopyTarget::Link(session))), {language.text(Text::LinkCopy)} }
-                        if copied() { span { class: "copy-indicator", role: "status", {language.text(Text::Copied)} } }
+                        button { class: "primary", disabled: blocked || !ready, onclick: move |_| edit_unlocked(state, |u| u.request_link_copy(LinkCopy::Link(session))), {language.text(Text::LinkCopy)} }
+                        if copied { span { class: "copy-indicator", role: "status", {language.text(Text::Copied)} } }
                         if !ready {
                             button { class: "quiet", disabled: blocked, onclick: move |_| act(Command::Retry), {language.text(Text::LinkRetryUpload)} }
                         }
@@ -252,7 +262,7 @@ fn LinkCard(session: Hash, blocked: bool) -> Element {
                     } else {
                         p { class: "muted", {language.text(Text::LinkCodeHint)} }
                         div { class: "actions sharing-actions",
-                            button { class: "quiet", onclick: move |_| copied.set(verification::copy(state, language, CopyTarget::LinkCode(session))), {language.text(Text::SharingCopyCode)} }
+                            button { class: "quiet", disabled: blocked, onclick: move |_| edit_unlocked(state, |u| u.request_link_copy(LinkCopy::Code(session))), {language.text(Text::SharingCopyCode)} }
                         }
                         details { class: "sharing-message-preview",
                             summary { {language.text(Text::LinkShow)} }
@@ -271,7 +281,7 @@ fn LinkCard(session: Hash, blocked: bool) -> Element {
                         details {
                             summary { {language.text(Text::ExpiredMailbox)} }
                             button { disabled: blocked, onclick: move |_| act(Command::Renew(session)), {language.text(Text::RenewMailbox)} }
-                            button { disabled: blocked, onclick: move |_| copied.set(verification::copy(state, language, CopyTarget::Link(session))), {language.text(Text::LinkCopy)} }
+                            button { disabled: blocked, onclick: move |_| edit_unlocked(state, |u| u.request_link_copy(LinkCopy::Link(session))), {language.text(Text::LinkCopy)} }
                         }
                     }
                 }

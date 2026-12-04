@@ -132,6 +132,15 @@ impl SpaceSync {
             }
     }
 
+    pub(crate) fn may_apply_download(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| {
+            worker.may_return(|result| {
+                matches!(result, Ok(Reply::Downloaded(batch))
+                if !batch.objects.is_empty())
+            })
+        })
+    }
+
     /// Observe a new scope or persisted fault even if an old worker is pending.
     pub fn needs_tick_for(&self, vault: &Vault, editing: bool) -> bool {
         vault.sync_state().is_some_and(|state| {

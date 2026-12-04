@@ -22,26 +22,7 @@ use verification::{CopyTarget, DeviceVerification};
 fn act(action: Action) {
     let state = consume_context::<Session>();
     let now = *(consume_context::<Clock>().0).peek();
-    let mut settings = consume_context::<Signal<crate::settings::state::Settings>>();
-    let mut save = false;
-    edit_unlocked(state, |u| {
-        u.sharing_action(action, now);
-        if matches!(action, Action::Join) && u.error.is_none() {
-            u.error = settings
-                .write()
-                .remember_profile(
-                    u.vault.path().to_path_buf(),
-                    u.vault
-                        .profile_summary()
-                        .map(|profile| profile.space_name.to_owned()),
-                )
-                .err();
-        }
-        save = u.error.is_none() && u.sharing.output.is_some();
-    });
-    if save {
-        crate::sharing::dialogs::export_sharing_file();
-    }
+    edit_unlocked(state, |u| u.request_sharing_action(action, now));
 }
 
 #[cfg(test)]
@@ -65,6 +46,24 @@ fn select_step(state: Session, mut selection: Signal<Option<Step>>, step: Step) 
 pub(crate) fn SharingView() -> Element {
     let language = use_language();
     let state = use_context::<Session>();
+    use_effect(move || {
+        let (offer, copy) = match &*state.read() {
+            Screen::Unlocked(u) if !u.saving_draft() => (
+                u.sharing.has_output_dialog(),
+                u.sharing.ready_link_copy.is_some(),
+            ),
+            _ => (false, false),
+        };
+        if offer {
+            edit_unlocked(state, |u| {
+                u.sharing.take_output_dialog();
+            });
+            crate::sharing::dialogs::export_sharing_file();
+        }
+        if copy {
+            verification::complete_link_copy(state);
+        }
+    });
     let screen = state.read();
     let Screen::Unlocked(u) = &*screen else {
         return rsx! {};

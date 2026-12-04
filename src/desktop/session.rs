@@ -2,7 +2,7 @@
 
 use crate::{
     access::{
-        auth::{Locked, Opened},
+        auth::{LockOutcome, Locked, LockedFileChange, Opened},
         biometrics::TouchId,
     },
     desktop::{security::Security, workspace::Unlocked},
@@ -82,7 +82,7 @@ impl Screen {
         ))
     }
 
-    pub fn lock(
+    pub(super) fn request_lock(
         &mut self,
         settings: &Settings,
         biometrics: &dyn Biometrics,
@@ -94,7 +94,7 @@ impl Screen {
         // A lock event also cancels an unlock already in flight. Otherwise its
         // eventual worker result could reopen a space after the screen locked.
         if let Self::Locked(form) = self {
-            if form.busy() || form.auto_touch_id {
+            if !form.lock_flushing() && (form.busy() || form.auto_touch_id) {
                 *self = Self::Locked(Box::new(
                     Locked::new(form.path.clone())
                         .with_identity_path(settings.identity_path(), None)
@@ -104,26 +104,69 @@ impl Screen {
             return;
         }
 
-        if let Self::Unlocked(unlocked) = self {
-            let save_error = unlocked.flush_draft_for_lock().err();
-            let mut locked = Locked::new(Some(unlocked.vault.path().to_path_buf()))
-                .with_identity_path(settings.identity_path(), None)
-                .offer_touch_id(&settings.config, biometrics, false);
-            locked.joining = unlocked.sharing.joining;
-            locked.space_name = unlocked
-                .vault
-                .profile_summary()
-                .map(|profile| profile.space_name.to_owned());
-            if let Some(reason) = reason {
-                locked.notice = Some(format!("Vault locked: {reason}"));
+        let Self::Unlocked(unlocked) = self else {
+            unreachable!();
+        };
+        // The current file may still be getting replaced. Use the open session's
+        // ID and path instead of reading them back from the disk.
+        let mut locked = Locked::new(None).with_identity_path(settings.identity_path(), None);
+        locked.path = Some(unlocked.vault.path().to_path_buf());
+        locked.vault_id = Some(unlocked.vault.id());
+        let mut locked = locked.offer_touch_id(&settings.config, biometrics, false);
+        locked.joining = unlocked.sharing.joining;
+        locked.space_name = unlocked
+            .vault
+            .profile_summary()
+            .map(|profile| profile.space_name.to_owned());
+        if let Some(reason) = reason {
+            locked.notice = Some(format!("Vault locked: {reason}"));
+        }
+
+        let previous = std::mem::replace(self, Self::Locked(Box::new(locked)));
+        let (Self::Locked(locked), Self::Unlocked(mut unlocked)) = (self, previous) else {
+            unreachable!();
+        };
+        locked.finish_lock_in_background(reason, move || {
+            // Detach auxiliary work as soon as the view closes. Only the vault
+            // writer and the last draft have work to finish.
+            unlocked.touch_id.pending = None;
+            unlocked.import = Default::default();
+            unlocked.sharing = Default::default();
+            unlocked.sync.suspend();
+            let from = unlocked.vault.path().to_owned();
+            let error = unlocked.flush_draft_for_lock().err();
+            let to = unlocked.vault.path().to_owned();
+            let file_change = unlocked.take_lock_file_change().or_else(|| {
+                (to != from).then(|| LockedFileChange::Rename {
+                    from,
+                    to: to.clone(),
+                })
+            });
+            let deleted = matches!(file_change, Some(LockedFileChange::Delete { .. }));
+            LockOutcome {
+                error,
+                path: (!deleted).then_some(to),
+                file_change,
             }
-            if let Some(error) = save_error {
-                locked.notice = Some(format!(
-                    "Unsaved edits were discarded when locking ({reason}): {error}",
-                    reason = reason.unwrap_or("Lockbox")
-                ));
+        });
+    }
+
+    #[cfg(test)]
+    pub fn lock(
+        &mut self,
+        settings: &Settings,
+        biometrics: &dyn Biometrics,
+        security: &mut Security,
+        reason: Option<&str>,
+    ) {
+        self.request_lock(settings, biometrics, security, reason);
+        if let Self::Locked(form) = self {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while form.lock_flushing() {
+                assert!(std::time::Instant::now() < deadline, "lock flush stalled");
+                form.poll_lock_flush();
+                std::thread::yield_now();
             }
-            *self = Self::Locked(Box::new(locked));
         }
     }
 

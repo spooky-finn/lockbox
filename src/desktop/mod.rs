@@ -7,6 +7,8 @@ pub(crate) mod i18n;
 pub mod icons;
 pub mod links;
 pub(crate) mod move_records;
+#[cfg(target_os = "macos")]
+mod native_quit;
 pub(crate) mod profiles;
 mod root;
 pub(crate) mod runtime;
@@ -22,6 +24,7 @@ pub mod window;
 pub(crate) mod workspace;
 pub(crate) mod workspace_view;
 
+pub(crate) use draft_save::CommandReport;
 pub use root::App;
 pub(crate) use updates::RELEASES_PAGE;
 

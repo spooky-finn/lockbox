@@ -51,7 +51,7 @@ fn add(vault: &mut Vault, title: &str) {
     let mut entry = Entry::new();
     entry.title = title.into();
     entry.password = "fictional secret".into();
-    vault.entries.push(entry);
+    vault.entries_mut().push(entry);
     vault.save_changes().unwrap();
 }
 
@@ -98,7 +98,7 @@ fn backup_rollback_remains_readable_and_cannot_sign_or_touch_transport() {
     let mut vault = create(&store, &path);
     add(&mut vault, "Earlier snapshot");
     let backup = fs::read(&path).unwrap();
-    vault.entries[0].title = "Latest snapshot".into();
+    vault.entries_mut()[0].title = "Latest snapshot".into();
     vault.save_changes().unwrap();
     let key = vault.export_key();
     drop(vault);
@@ -107,7 +107,7 @@ fn backup_rollback_remains_readable_and_cannot_sign_or_touch_transport() {
     assert_eq!(restored.entries[0].title, "Earlier snapshot");
     assert_eq!(restored.signing_error(), Some(anchor::Error::Rollback));
     let objects = restored.sync_state().unwrap().objects.clone();
-    restored.entries[0].title = "Must not sign".into();
+    restored.entries_mut()[0].title = "Must not sign".into();
     assert!(matches!(
         restored.save_changes(),
         Err(VaultError::ProfileProtection(anchor::Error::Rollback))
@@ -206,7 +206,7 @@ fn an_unwitnessed_intent_does_not_sign_and_restart_completes_its_exact_body() {
     let mut vault = create(&store, &path);
     let mut entry = Entry::new();
     entry.title = "Reserved edit".into();
-    vault.entries.push(entry);
+    vault.entries_mut().push(entry);
     witnesses.fail_writes(1);
     assert!(vault.save_changes().is_err());
     assert_eq!(vault.sync_state().unwrap().objects.len(), 1);
@@ -502,7 +502,7 @@ fn backup_recovery_creates_a_fresh_certified_device_and_requires_new_admission()
     old.receive_sync(delivery(&owner)).unwrap();
     let old_certificate = old.device_certificate().unwrap();
     drop(old);
-    owner.entries[0].title = "Latest verified checkpoint".into();
+    owner.entries_mut()[0].title = "Latest verified checkpoint".into();
     owner.save_changes().unwrap();
     owner
         .set_space_members(vec![
@@ -573,11 +573,11 @@ fn backup_recovery_creates_a_fresh_certified_device_and_requires_new_admission()
     assert!(recovered.sync_replay().unwrap().unwrap().role.is_none());
     let mut premature = Entry::new();
     premature.title = "Cannot publish before admission".into();
-    recovered.entries.push(premature);
+    recovered.entries_mut().push(premature);
     assert!(recovered.save_changes().is_err());
     assert!(recovered.sync_state().unwrap().outbox.is_empty());
     assert!(recovered.sync_state().unwrap().intent.is_none());
-    recovered.entries.clear();
+    recovered.entries_mut().clear();
     share(&mut owner, &mut recovered, Role::Editor);
     owner
         .set_space_members(vec![
@@ -588,7 +588,7 @@ fn backup_recovery_creates_a_fresh_certified_device_and_requires_new_admission()
     recovered.receive_sync(delivery(&owner)).unwrap();
     assert_eq!(recovered.entries[0].title, "Latest verified checkpoint");
     assert!(!recovered.sync_replay().unwrap().unwrap().history_verified);
-    recovered.entries[0].notes = "Explicit edit by the recovered device".into();
+    recovered.entries_mut()[0].notes = "Explicit edit by the recovered device".into();
     recovered.save_changes().unwrap();
     owner.receive_sync(delivery(&recovered)).unwrap();
     assert_eq!(

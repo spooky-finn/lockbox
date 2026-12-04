@@ -26,8 +26,9 @@ pub(crate) fn DirectoryEditor() -> Element {
     let Some(draft) = &workspace.directories.draft else {
         return rsx! {};
     };
+    let saving = workspace.saving_draft();
     rsx! {
-        form { class: "draft directory-editor stack",
+        form { class: "draft directory-editor stack", aria_busy: saving.to_string(),
             onsubmit: move |event| {
                 event.prevent_default();
                 edit_unlocked(state, |u| u.error = u.save_directory().err());
@@ -39,7 +40,7 @@ pub(crate) fn DirectoryEditor() -> Element {
                 }
             }
             label { r#for: "directory-name", {language.text(Text::Name)} }
-            input { id: "directory-name", required: true, autofocus: true, maxlength: "128", autocomplete: "off",
+            input { id: "directory-name", required: true, autofocus: true, maxlength: "128", autocomplete: "off", disabled: saving,
                 placeholder: language.text(Text::ForExampleWork), value: "{draft.name}",
                 oninput: move |event| {
                     let name = Zeroizing::new(event.value());
@@ -51,8 +52,8 @@ pub(crate) fn DirectoryEditor() -> Element {
                 onchange: move |parent| edit_unlocked(state, |u| { if let Some(draft) = &mut u.directories.draft { draft.parent_id = parent; } }),
             }
             div { class: "actions form-actions",
-                IconButton { class: "primary", kind: "submit", icon: Icon::Save, label: language.text(Text::SaveFolder) }
-                IconButton { icon: Icon::Close, label: language.text(Text::Cancel), onclick: move |_| edit_unlocked(state, |u| { u.directories.draft = None; u.error = None; }) }
+                IconButton { class: "primary", kind: "submit", icon: Icon::Save, label: language.text(Text::SaveFolder), disabled: saving }
+                IconButton { icon: Icon::Close, label: language.text(Text::Cancel), disabled: saving, onclick: move |_| edit_unlocked(state, |u| { u.directories.draft = None; u.error = None; }) }
             }
         }
     }

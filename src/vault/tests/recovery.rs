@@ -50,7 +50,7 @@ fn twelve_words_recover_records_and_reset_password_without_old_password() {
     let mut entry = Entry::new();
     entry.title = "Recovery fixture".into();
     entry.password = "record secret".into();
-    vault.entries.push(entry.clone());
+    vault.entries_mut().push(entry.clone());
     vault.save_changes().unwrap();
     let identity = vault.profile.as_ref().unwrap().identity.user_id;
     let device = vault.profile.as_ref().unwrap().identity.device_id;

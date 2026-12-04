@@ -57,6 +57,22 @@ pub(crate) enum CreationStep {
 
 pub(crate) use crate::access::cloud_setup::CloudSetup;
 
+struct LockFlush {
+    worker: Worker<LockOutcome>,
+    reason: String,
+}
+
+pub(crate) struct LockOutcome {
+    pub(crate) error: Option<String>,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) file_change: Option<LockedFileChange>,
+}
+
+pub(crate) enum LockedFileChange {
+    Rename { from: PathBuf, to: PathBuf },
+    Delete { path: PathBuf, id: String },
+}
+
 pub(crate) struct Locked {
     pub(crate) path: Option<PathBuf>,
     pub(crate) vault_id: Option<String>,
@@ -84,6 +100,8 @@ pub(crate) struct Locked {
     pub(crate) error: Option<String>,
     /// Argon2id and Touch ID run on a worker thread so the window keeps repainting.
     pub(crate) pending: Option<Worker<Result<Opened, String>>>,
+    lock_flush: Option<LockFlush>,
+    pub(crate) lock_file_change: Option<LockedFileChange>,
     /// Vault identifier when Touch ID can open this file.
     pub(crate) touch_id: Option<String>,
     /// Ask for the finger right away: only when the app starts.
@@ -126,6 +144,8 @@ impl Locked {
             pending_identity: None,
             error,
             pending: None,
+            lock_flush: None,
+            lock_file_change: None,
             touch_id: None,
             auto_touch_id: false,
             waiting_touch_id: false,
@@ -150,9 +170,53 @@ impl Locked {
     }
 
     pub(crate) fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.lock_flushing()
+            || self.pending.is_some()
             || self.pending_identity.is_some()
             || self.cloud_recovery.pending.is_some()
+    }
+
+    pub(crate) fn lock_flushing(&self) -> bool {
+        self.lock_flush.is_some()
+    }
+
+    pub(crate) fn finish_lock_in_background(
+        &mut self,
+        reason: Option<&str>,
+        flush: impl FnOnce() -> LockOutcome + Send + 'static,
+    ) {
+        self.lock_flush = Some(LockFlush {
+            worker: Worker::spawn(move |_| flush()),
+            reason: reason.unwrap_or("Lockbox").to_owned(),
+        });
+    }
+
+    pub(crate) fn poll_lock_flush(&mut self) {
+        let Some(flush) = &mut self.lock_flush else {
+            return;
+        };
+        let Some(result) = flush.worker.take() else {
+            return;
+        };
+        let error = match result {
+            Ok(outcome) => {
+                self.path = outcome.path;
+                if self.path.is_none() {
+                    self.vault_id = None;
+                    self.touch_id = None;
+                }
+                self.lock_file_change = outcome.file_change;
+                outcome.error
+            }
+            Err(_) => Some("Saving while locking was interrupted".into()),
+        };
+        if let Some(error) = error {
+            self.notice = Some(format!(
+                "Unsaved edits were discarded when locking ({}): {error}",
+                flush.reason
+            ));
+        }
+        self.lock_flush = None;
     }
 
     /// A missing identity may be set up once; unreadable files still require unlock.
@@ -248,6 +312,9 @@ impl Locked {
     }
 
     pub(crate) fn start_touch_id(&mut self, biometrics: Arc<dyn Biometrics>) {
+        if self.lock_flushing() {
+            return;
+        }
         let (Some(path), Some(id)) = (self.path.clone(), self.touch_id.clone()) else {
             return;
         };
@@ -633,6 +700,10 @@ impl Locked {
 
 impl Locked {
     pub(crate) fn poll(&mut self, biometrics: Arc<dyn Biometrics>) -> Option<Opened> {
+        self.poll_lock_flush();
+        if self.lock_flushing() {
+            return None;
+        }
         self.poll_identity();
         self.poll_cloud_recovery();
         if let Some(result) = self.pending.as_mut().and_then(Worker::take) {

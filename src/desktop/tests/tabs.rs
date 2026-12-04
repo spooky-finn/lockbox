@@ -10,7 +10,7 @@ use std::{
     cell::RefCell,
     rc::Rc,
     sync::Arc,
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 fn fixture() -> Element {
@@ -75,8 +75,9 @@ fn each_tab_uses_its_vault_appearance_when_unlocked_and_locked() {
     update(&mut dom, |_| activate(0));
     assert_appearance(&dom, ThemeMode::Dark, ThemePreset::Forest);
 
-    update(&mut dom, |_| {
-        profiles::rename_local_vault("Renamed").unwrap();
+    update(&mut dom, |state| {
+        profiles::rename_local_vault("Renamed".into(), || {}).unwrap();
+        super::super::view_test_support::finish_save(state);
         runtime::lock(None);
     });
     assert_appearance(&dom, ThemeMode::Dark, ThemePreset::Forest);
@@ -356,8 +357,19 @@ fn lock_cancels_an_unlock_result_and_locks_other_tabs() {
             f.pending = Some(crate::platform::jobs::Worker::ready(Err("unused".into())));
         }
         runtime::lock(Some("screen locked"));
-        runtime::tick();
         let tabs = consume_context::<Signal<Tabs>>();
+        assert!(tabs.peek().sessions.iter().all(
+            |s| matches!(&*s.peek(), Screen::Locked(f) if f.password.is_empty() && f.pending.is_none())
+        ));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while tabs.peek().sessions.iter().any(
+            |s| matches!(&*s.peek(), Screen::Locked(f) if f.lock_flushing())
+        ) {
+            assert!(Instant::now() < deadline, "tab lock flush did not complete");
+            runtime::tick();
+            std::thread::yield_now();
+        }
         assert!(tabs.peek().sessions.iter().all(
             |s| matches!(&*s.peek(), Screen::Locked(f) if !f.busy() && f.password.is_empty())
         ));

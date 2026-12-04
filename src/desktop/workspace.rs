@@ -34,6 +34,7 @@ pub(crate) struct Unlocked {
     pub(crate) page: Page,
     pub(crate) sync: crate::sync::scheduler::SpaceSync,
     pub(super) close_after_sync: bool,
+    pub(super) deleted_vault: Option<Box<crate::access::auth::Locked>>,
     pub(crate) sharing: crate::sharing::actions::Sharing,
     pub(crate) import: crate::records::import::VaultImport,
     pub(crate) sync_recovery: zeroize::Zeroizing<String>,
@@ -43,6 +44,7 @@ pub(crate) struct Unlocked {
     pub(crate) selected: Option<String>,
     pub(crate) draft: Option<Draft>,
     pub(super) draft_saves: DraftSaves,
+    pub(super) review_cache: crate::desktop::sync_review::ReviewCache,
     pub(crate) directories: Directories,
     pub(crate) show_password: bool,
     pub(crate) confirm_delete: bool,
@@ -70,6 +72,7 @@ impl Unlocked {
             page: Page::Vault,
             sync: crate::sync::scheduler::SpaceSync::default(),
             close_after_sync: false,
+            deleted_vault: None,
             sharing: crate::sharing::actions::Sharing::default(),
             import: crate::records::import::VaultImport::default(),
             sync_recovery: zeroize::Zeroizing::new(String::new()),
@@ -79,6 +82,7 @@ impl Unlocked {
             selected: None,
             draft: None,
             draft_saves: DraftSaves::default(),
+            review_cache: Default::default(),
             directories,
             show_password: false,
             confirm_delete: false,
@@ -152,18 +156,20 @@ impl Unlocked {
     pub(crate) fn activate_sync(&mut self) {
         let recovery = secrecy::SecretString::from(std::mem::take(&mut *self.sync_recovery));
         self.error = self
-            .vault
-            .activate_sync(&recovery)
-            .err()
-            .map(|error| error.to_string());
-
-        if self.error.is_none() {
-            self.sync.saved();
-        }
+            .request_vault_result(
+                move |vault| vault.activate_sync(&recovery),
+                |workspace, result| {
+                    workspace.error = result.err().map(|error| error.to_string());
+                    if workspace.error.is_none() {
+                        workspace.sync.saved();
+                    }
+                },
+            )
+            .err();
     }
 
     pub(crate) fn select(&mut self, id: String) {
-        if !self.editor_is_clear() {
+        if !self.can_start_draft() {
             return;
         }
         self.select_entry(id);
@@ -189,7 +195,7 @@ impl Unlocked {
     }
 
     fn start_new_in(&mut self, folder_id: Option<String>) {
-        if !self.editor_is_clear() {
+        if !self.can_start_draft() {
             return;
         }
 
@@ -203,7 +209,7 @@ impl Unlocked {
     }
 
     pub(crate) fn start_edit(&mut self) {
-        if !self.editor_is_clear() {
+        if !self.can_start_draft() {
             return;
         }
         if let Some(entry) = self.selected_entry().cloned() {
@@ -212,6 +218,7 @@ impl Unlocked {
     }
 
     pub(crate) fn start_draft(&mut self, entry: Entry, is_new: bool) {
+        self.clear_draft_conflict();
         self.page = Page::Vault;
         self.draft = Some(Draft::new(entry, is_new));
         self.confirm_delete = false;
@@ -229,14 +236,20 @@ impl Unlocked {
     }
 
     pub(crate) fn restore_record(&mut self, id: &str) {
-        match self.vault.restore_record(id) {
-            Ok(()) => {
-                self.error = None;
-                self.sync.saved();
-                self.select(id.to_owned());
-            }
-            Err(error) => self.error = Some(error.to_string()),
-        }
+        let id = id.to_owned();
+        self.error = self
+            .request_vault_command(
+                move |vault| (vault.restore_record(&id), id),
+                |workspace, (result, id)| match result {
+                    Ok(()) => {
+                        workspace.error = None;
+                        workspace.sync.saved();
+                        workspace.select(id);
+                    }
+                    Err(error) => workspace.error = Some(error.to_string()),
+                },
+            )
+            .err();
     }
 
     /// Runs only after the user confirmed it: empties Trash, or erases the
@@ -245,14 +258,21 @@ impl Unlocked {
         if !self.editor_is_clear() {
             return;
         }
-        let result = if trash {
-            self.vault.empty_trash()
-        } else if let Some(id) = self.selected.clone() {
-            self.vault.clear_record_history(&id)
-        } else {
+        let id = self.selected.clone();
+        if !trash && id.is_none() {
             return;
-        };
-        self.error = result.err().map(|error| format!("Could not save: {error}"));
+        }
+        self.error = self
+            .request_vault_result(
+                move |vault| match id {
+                    Some(id) if !trash => vault.clear_record_history(&id),
+                    _ => vault.empty_trash(),
+                },
+                |workspace, result| {
+                    workspace.error = result.err().map(|error| format!("Could not save: {error}"))
+                },
+            )
+            .err();
     }
 
     pub(crate) fn open_settings(&mut self) {
@@ -268,6 +288,10 @@ impl Unlocked {
     /// Commands that require a clear editor run after request_navigation.
     pub(crate) fn editor_is_clear(&self) -> bool {
         !self.is_editing() && !self.saving_draft()
+    }
+
+    pub(crate) fn can_start_draft(&self) -> bool {
+        !self.is_editing() && (!self.saving_draft() || self.committing_sync())
     }
 
     pub(super) fn record_draft_saved(&mut self) {
@@ -290,6 +314,28 @@ impl Unlocked {
         self.sync.saved();
     }
 
+    pub(crate) fn request_delete_selected(&mut self) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        self.error = self
+            .request_vault_result(
+                move |vault| vault.delete_entry(&id),
+                |workspace, result| match result {
+                    Ok(()) => workspace.finish_delete_selected(),
+                    Err(error) => workspace.error = Some(format!("Could not save: {error}")),
+                },
+            )
+            .err();
+    }
+
+    fn finish_delete_selected(&mut self) {
+        self.selected = None;
+        self.confirm_delete = false;
+        self.sync.saved();
+    }
+
+    #[cfg(test)]
     pub(crate) fn delete_selected(&mut self) -> Result<(), String> {
         let Some(id) = self.selected.as_deref() else {
             return Ok(());
@@ -298,9 +344,7 @@ impl Unlocked {
             .delete_entry(id)
             .map_err(|error| format!("Could not save: {error}"))?;
 
-        self.selected = None;
-        self.confirm_delete = false;
-        self.sync.saved();
+        self.finish_delete_selected();
         Ok(())
     }
 }

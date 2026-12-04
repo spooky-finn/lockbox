@@ -91,8 +91,8 @@ impl Vault {
             Machine::prepare_borrowed(sync, device, &transaction)
         })?;
         self.records_changed();
-        self.entries = replay.projection.entries();
-        self.folders = replay.projection.folders();
+        self.entries = replay.projection.entries().into();
+        self.folders = replay.projection.folders().into();
         self.commit_prepared(prepared)
     }
 
@@ -176,8 +176,8 @@ impl Vault {
                 .clone_from(&replay.projection.space_icon);
         }
         self.records_changed();
-        self.entries = replay.projection.entries();
-        self.folders = replay.projection.folders();
+        self.entries = replay.projection.entries().into();
+        self.folders = replay.projection.folders().into();
 
         if recovering {
             self.save_inner(false)?;
@@ -526,6 +526,10 @@ impl Vault {
 
     /// Process-local cache key only. Replay and signing still verify the journal.
     pub(crate) fn review_revision(&self) -> Option<u64> {
-        self.sync_state().map(|_| self.profile.revision())
+        if let Some(view) = &self.editor_view {
+            view.review_revision()
+        } else {
+            self.sync_state().map(|_| self.profile.revision())
+        }
     }
 }

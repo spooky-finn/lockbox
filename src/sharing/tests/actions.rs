@@ -70,6 +70,26 @@ fn deliver(from: &Unlocked, to: &mut Unlocked) {
 }
 
 #[test]
+fn confirmed_invitation_is_only_exposed_after_the_vault_writer_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = create(&dir, "owner");
+    let guest = create(&dir, "guest");
+    owner.sharing.review = Some(Artifact::Certificate(
+        guest.vault.device_certificate().unwrap(),
+    ));
+    owner.sharing.recipient_verified = true;
+
+    owner.request_sharing_action(Action::Issue(Role::Reader), 100);
+
+    assert!(owner.saving_draft());
+    assert!(owner.sharing.output.is_none());
+    owner.complete_background_save();
+    assert!(owner.sharing.output.is_some());
+    assert!(owner.sharing.take_output_dialog());
+    assert_eq!(owner.vault.iter_issued_invitations(100).count(), 1);
+}
+
+#[test]
 fn reviewed_desktop_flow_requires_trusted_code_and_supports_roles_and_removal() {
     let dir = tempfile::tempdir().unwrap();
     let mut owner = create(&dir, "owner");

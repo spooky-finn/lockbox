@@ -132,6 +132,27 @@ pub(crate) fn set_language(language: crate::settings::language::Language) {
     update_preferences(|config| config.language = language);
 }
 
+pub(crate) fn set_vault_username(
+    state: Session,
+    name: String,
+    on_success: impl FnOnce() + Send + 'static,
+) {
+    crate::desktop::context::edit_unlocked(state, |workspace| {
+        workspace.error = workspace
+            .request_vault_command(
+                move |vault| vault.set_username(&name),
+                move |workspace, result| {
+                    workspace.error = result.err().map(|error| error.to_string());
+                    if workspace.error.is_none() {
+                        workspace.sync.saved();
+                        on_success();
+                    }
+                },
+            )
+            .err();
+    });
+}
+
 pub(crate) fn set_website_icons(enabled: bool) {
     update_preferences(|config| config.website_icons = enabled);
     share(&consume_context::<Signal<Settings>>().peek());

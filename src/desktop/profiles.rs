@@ -96,43 +96,73 @@ mod tests;
 
 pub(crate) fn delete_local_vault(path: &Path) -> Result<(), String> {
     let mut state = consume_context::<Session>();
-    let mut settings = consume_context::<Signal<Settings>>();
     let hardware = consume_context::<BiometricProvider>();
-    let native = consume_context::<SecurityHandle>();
-    let language = settings.peek().config.language;
+    let language = consume_context::<Signal<Settings>>().peek().config.language;
     let mut screen = state.write();
-    let Screen::Unlocked(workspace) = &*screen else {
+    if !screen.can_switch_profile() {
+        return Err(language.text(Text::SpaceSwitchEditing).to_owned());
+    }
+    let Screen::Unlocked(workspace) = &mut *screen else {
         return Err(language.text(Text::SpaceSwitchEditing).to_owned());
     };
-    if !screen.can_switch_profile()
-        || workspace.touch_id.pending.is_some()
-        || workspace.vault.path() != path
-    {
+    if workspace.touch_id.pending.is_some() || workspace.vault.path() != path {
         return Err(language.text(Text::SpaceSwitchEditing).to_owned());
     }
 
-    let id = workspace.vault.id();
-    let sync_error = workspace
-        .vault
-        .delete_local_files()
-        .map_err(|error| language.format(Text::CouldNotDeleteLocalVault, &[error.to_string()]))?;
-    crate::platform::touchid::disable(&*hardware.0, &id);
-    let settings_error = settings.write().forget_local_vault(path, &id).err();
-    native.borrow_mut().clipboard.clear_now();
-    let mut form = Locked::new(None).with_identity_path(settings.peek().identity_path(), None);
-    form.error = sync_error
-        .map(|error| language.format(Text::VaultDeleteSyncFailed, &[error.to_string()]))
-        .or(settings_error);
-    *screen = Screen::Locked(Box::new(form));
-    drop(screen);
-    publish_status();
-    Ok(())
+    workspace.request_reported_vault_command(
+        move |vault| {
+            let sync_error = vault.delete_local_files()?;
+            crate::platform::touchid::disable(&*hardware.0, &vault.id());
+            Ok(sync_error)
+        },
+        |vault, result: &crate::vault::Result<_>| {
+            let mut report = crate::desktop::draft_save::CommandReport::default();
+            match result {
+                Ok(sync_error) => {
+                    report.file_change = Some(crate::access::auth::LockedFileChange::Delete {
+                        path: vault.path().to_owned(),
+                        id: vault.id(),
+                    });
+                    report.error = sync_error.as_ref().map(ToString::to_string);
+                }
+                Err(error) => report.error = Some(error.to_string()),
+            }
+            report
+        },
+        move |workspace, result: crate::vault::Result<_>| {
+            let sync_error = match result {
+                Ok(sync_error) => sync_error,
+                Err(error) => {
+                    workspace.error =
+                        Some(language.format(Text::CouldNotDeleteLocalVault, &[error.to_string()]));
+                    return;
+                }
+            };
+            let mut settings = consume_context::<Signal<Settings>>();
+            let settings_error = settings
+                .write()
+                .forget_local_vault(workspace.vault.path(), &workspace.vault.id())
+                .err();
+            consume_context::<SecurityHandle>()
+                .borrow_mut()
+                .clipboard
+                .clear_now();
+            let mut form =
+                Locked::new(None).with_identity_path(settings.peek().identity_path(), None);
+            form.error = sync_error
+                .map(|error| language.format(Text::VaultDeleteSyncFailed, &[error.to_string()]))
+                .or(settings_error);
+            workspace.deleted_vault = Some(Box::new(form));
+        },
+    )
 }
 
-pub(crate) fn rename_local_vault(name: &str) -> Result<(), String> {
+pub(crate) fn rename_local_vault(
+    name: String,
+    on_success: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
     let mut state = consume_context::<Session>();
-    let mut settings = consume_context::<Signal<Settings>>();
-    let language = settings.peek().config.language;
+    let language = consume_context::<Signal<Settings>>().peek().config.language;
     let mut screen = state.write();
     if !screen.can_switch_profile() {
         return Err(language.text(Text::SpaceSwitchEditing).to_owned());
@@ -142,34 +172,48 @@ pub(crate) fn rename_local_vault(name: &str) -> Result<(), String> {
     };
 
     let source = workspace.vault.path().to_path_buf();
-    let sync_error = workspace.vault.rename_local(name).map_err(|error| {
-        language.format(
-            Text::CouldNotRenameVault,
-            &[language.message(&error.to_string())],
-        )
-    })?;
-    let destination = workspace.vault.path();
-    if destination != source {
-        let settings_error = settings
-            .write()
-            .rename_local_vault(&source, destination)
-            .err();
-        let errors: Vec<_> = sync_error
-            .map(|error| language.format(Text::VaultRenameSyncFailed, &[error.to_string()]))
-            .into_iter()
-            .chain(settings_error)
-            .collect();
-        if !errors.is_empty() {
-            workspace.error = Some(errors.join("\n"));
-        }
-    }
-    Ok(())
+    workspace.request_reported_vault_command(
+        move |vault| vault.rename_local(&name),
+        |_, result| crate::desktop::draft_save::CommandReport {
+            error: match result {
+                Ok(error) => error.as_ref().map(ToString::to_string),
+                Err(error) => Some(error.to_string()),
+            },
+            file_change: None,
+        },
+        move |workspace, result| {
+            workspace.error = match result {
+                Ok(sync_error) => {
+                    let destination = workspace.vault.path();
+                    let settings_error = (destination != source)
+                        .then(|| {
+                            consume_context::<Signal<Settings>>()
+                                .write()
+                                .rename_local_vault(&source, destination)
+                                .err()
+                        })
+                        .flatten();
+                    on_success();
+                    let sync_error = sync_error.map(|error| {
+                        language.format(Text::VaultRenameSyncFailed, &[error.to_string()])
+                    });
+                    match (sync_error, settings_error) {
+                        (Some(sync), Some(settings)) => Some(format!("{sync}\n{settings}")),
+                        (sync, settings) => sync.or(settings),
+                    }
+                }
+                Err(error) => Some(rename_error(language, error)),
+            };
+        },
+    )
 }
 
-pub(crate) fn rename_shared_vault(name: &str) -> Result<(), String> {
+pub(crate) fn rename_shared_vault(
+    name: String,
+    on_success: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
     let mut state = consume_context::<Session>();
-    let mut settings = consume_context::<Signal<Settings>>();
-    let language = settings.peek().config.language;
+    let language = consume_context::<Signal<Settings>>().peek().config.language;
     let mut screen = state.write();
     if !screen.can_switch_profile() {
         return Err(language.text(Text::SpaceSwitchEditing).to_owned());
@@ -177,18 +221,34 @@ pub(crate) fn rename_shared_vault(name: &str) -> Result<(), String> {
     let Screen::Unlocked(workspace) = &mut *screen else {
         return Err(language.text(Text::UnlockToRenameVault).to_owned());
     };
-    workspace.vault.rename_shared(name).map_err(|error| {
-        language.format(
-            Text::CouldNotRenameVault,
-            &[language.message(&error.to_string())],
-        )
-    })?;
-    workspace.sync.saved();
-    workspace.error = settings
-        .write()
-        .cache_space_name(workspace.vault.path(), name.trim())
-        .err();
-    Ok(())
+    workspace.request_vault_result(
+        move |vault| vault.rename_shared(&name),
+        move |workspace, result| {
+            workspace.error = match result {
+                Ok(()) => {
+                    on_success();
+                    workspace.sync.saved();
+                    workspace.vault.profile_summary().and_then(|profile| {
+                        consume_context::<Signal<Settings>>()
+                            .write()
+                            .cache_space_name(workspace.vault.path(), profile.space_name)
+                            .err()
+                    })
+                }
+                Err(error) => Some(rename_error(language, error)),
+            };
+        },
+    )
+}
+
+fn rename_error(
+    language: crate::settings::language::Language,
+    error: crate::vault::VaultError,
+) -> String {
+    language.format(
+        Text::CouldNotRenameVault,
+        &[language.message(&error.to_string())],
+    )
 }
 
 pub(crate) fn rename_vault_for_me(name: &str) -> Result<(), String> {

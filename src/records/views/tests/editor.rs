@@ -9,6 +9,56 @@ use crate::{
 use dioxus::prelude::*;
 
 #[test]
+fn conflict_view_offers_manual_choices_without_exposing_incoming_secrets() {
+    fn conflict_fixture() -> Element {
+        let _ = crate::desktop::view_test_support::fixture();
+        rsx! { super::conflict::ConflictView {} }
+    }
+
+    let mut dom = VirtualDom::new(conflict_fixture);
+    dom.rebuild_in_place();
+    update(&mut dom, |state| {
+        edit_unlocked(state, |workspace| {
+            workspace.start_edit();
+            let incoming = &mut workspace.vault.test_entries_mut()[0];
+            incoming.username = "incoming-login".into();
+            incoming.password = "incoming-password".into();
+            incoming.notes = "Incoming note ||incoming-note-secret||".into();
+            incoming.totp.as_mut().unwrap().secret = "incoming-totp-secret".into();
+        });
+    });
+    let html = dioxus_ssr::render(&dom);
+    for visible in [
+        "incoming-login",
+        "Incoming note",
+        "Сохранить черновик",
+        "Принять текущую версию",
+    ] {
+        assert!(html.contains(visible), "missing {visible}");
+    }
+    for secret in [
+        "incoming-password",
+        "incoming-note-secret",
+        "incoming-totp-secret",
+    ] {
+        assert!(
+            !html.contains(secret),
+            "unrevealed value reached the rendered view"
+        );
+    }
+
+    update(&mut dom, |state| {
+        edit_unlocked(state, |workspace| {
+            workspace.vault.test_entries_mut().clear()
+        });
+    });
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Сохранить как новую запись"));
+    assert!(html.contains("Отбросить черновик"));
+    assert!(!html.contains("Принять текущую версию"));
+}
+
+#[test]
 fn opening_an_editor_keeps_saved_note_spoilers_hidden() {
     let mut dom = mounted();
     update(&mut dom, |state| {

@@ -278,7 +278,10 @@ fn save_shortcuts_work_in_both_layouts_and_ignore_composition_and_repeats() {
 #[test]
 fn shared_review_reuses_verification_until_journal_changes() {
     use crate::{
-        desktop::{session::Screen, sync_review::REVIEW_REPLAYS, workspace::Unlocked},
+        desktop::{
+            session::Screen, sync_review::REVIEW_REPLAYS, view_test_support::finish_save,
+            workspace::Unlocked,
+        },
         vault::{
             KdfParams, ProfileStore, ProviderConfiguration, SharedProfile, witness::MemoryWitness,
         },
@@ -312,13 +315,33 @@ fn shared_review_reuses_verification_until_journal_changes() {
         .unwrap();
     let mut dom = mounted();
     update(&mut dom, |mut state| {
-        state.set(Screen::Unlocked(Box::new(Unlocked::new(vault))))
+        edit_unlocked(state, |u| {
+            u.request_sync_review();
+            assert!(!u.saving_draft(), "local vaults have no history to verify");
+        });
+        state.set(Screen::Unlocked(Box::new(Unlocked::new(vault))));
     });
     let before = REVIEW_REPLAYS.get();
-    assert!(before > 0);
+    assert_eq!(
+        before, 0,
+        "mounting review must not replay on the UI thread"
+    );
+    let load_review = |state| {
+        edit_unlocked(state, Unlocked::request_sync_review);
+        assert!(matches!(&*state.peek(), Screen::Unlocked(u)
+            if u.saving_draft() && u.can_start_draft()));
+        finish_save(state);
+        assert!(matches!(&*state.peek(), Screen::Unlocked(u) if u.current_review_cached()));
+    };
+    update(&mut dom, load_review);
     for i in 0..5 {
         update(&mut dom, |state| {
-            edit_unlocked(state, |u| u.search = format!("fixture {i}"))
+            edit_unlocked(state, |u| {
+                u.search = format!("fixture {i}");
+                u.request_sync_review();
+                assert!(u.current_review_cached());
+                assert!(!u.saving_draft());
+            })
         });
     }
     assert_eq!(
@@ -339,24 +362,26 @@ fn shared_review_reuses_verification_until_journal_changes() {
                 .collect::<Vec<_>>();
             u.vault.acknowledge_sync(&receipts, true).unwrap();
             assert_eq!(u.vault.records_revision(), revision);
+            assert!(
+                !u.current_review_cached(),
+                "non-record journal changes invalidate review"
+            );
         })
     });
-    assert!(
-        REVIEW_REPLAYS.get() > before,
-        "non-record journal changes also invalidate review"
-    );
-    let before = REVIEW_REPLAYS.get();
+    update(&mut dom, load_review);
     update(&mut dom, |state| {
         edit_unlocked(state, |u| {
             let mut entry = crate::records::entry::Entry::new();
             entry.title = "New shared record".into();
             u.vault.upsert_entry(entry).unwrap();
+            assert!(
+                !u.current_review_cached(),
+                "record changes invalidate review"
+            );
         })
     });
-    assert!(
-        REVIEW_REPLAYS.get() > before,
-        "journal changes must refresh verified review"
-    );
+    update(&mut dom, load_review);
+    assert_eq!(REVIEW_REPLAYS.get(), before);
     update(&mut dom, |_| crate::desktop::runtime::lock(None));
     assert!(!dioxus_ssr::render(&dom).contains("New shared record"));
 }

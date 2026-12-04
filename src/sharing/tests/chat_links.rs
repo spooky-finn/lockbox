@@ -2,11 +2,11 @@ use super::*;
 use crate::{
     desktop::{
         context::SecurityHandle,
-        view_test_support::{mounted, update},
+        view_test_support::{finish_save, mounted, update},
     },
     platform::clipboard::{Guard, tests::FakeBoard},
     settings::{actions, language::Language},
-    sharing::views::tests::vault,
+    sharing::views::{tests::vault, verification},
     sync::protocol::pairing::Slot,
 };
 
@@ -32,6 +32,7 @@ fn managed_owner_chooses_access_before_creating_an_invitation() {
     assert!(primary.contains("same private chat"));
     update(&mut dom, |state| {
         act(Command::Create(Role::Editor));
+        finish_save(state);
         edit_unlocked(state, |u| {
             assert!(u.error.is_none(), "{:?}", u.error);
             let ticket = &u.vault.issued_links().next().unwrap().ticket;
@@ -78,6 +79,7 @@ fn chat_invitation_opens_as_preview_and_only_the_returned_device_can_be_approved
     update(&mut guest_dom, |state| {
         edit_unlocked(state, |u| assert!(u.vault.joining_link().is_none()));
         act(Command::Join(invitation));
+        finish_save(state);
         edit_unlocked(state, |u| {
             u.vault
                 .receive_pairing(id, Slot::Bootstrap, &proof.bytes.0, now)
@@ -93,11 +95,10 @@ fn chat_invitation_opens_as_preview_and_only_the_returned_device_can_be_approved
     assert!(!primary.contains("Confirm and connect"));
     let mut request = None;
     update(&mut guest_dom, |state| {
-        assert!(verification::copy(
-            state,
-            Language::English,
-            CopyTarget::Confirmation
-        ));
+        edit_unlocked(state, |u| u.request_link_copy(LinkCopy::Confirmation));
+        assert!(board.0.borrow().is_none());
+        finish_save(state);
+        assert!(verification::complete_link_copy(state));
         edit_unlocked(state, |u| {
             request = u
                 .vault
@@ -151,6 +152,7 @@ fn chat_invitation_opens_as_preview_and_only_the_returned_device_can_be_approved
         act(Command::ApproveChat(
             ConfirmationLink::parse(&confirmation).unwrap(),
         ));
+        finish_save(state);
         edit_unlocked(state, |u| {
             assert!(u.vault.issued_links().next().unwrap().approval.is_none())
         });
@@ -160,6 +162,7 @@ fn chat_invitation_opens_as_preview_and_only_the_returned_device_can_be_approved
         act(Command::ApproveChat(
             ConfirmationLink::parse(&confirmation).unwrap(),
         ));
+        finish_save(state);
         edit_unlocked(state, |u| {
             assert!(u.error.is_none(), "{:?}", u.error);
             assert_eq!(
