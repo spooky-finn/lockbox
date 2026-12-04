@@ -184,8 +184,8 @@ impl Draft {
         true
     }
 
-    pub(crate) fn generate(&mut self, options: &generator::Options) {
-        match generator::generate(options) {
+    pub(crate) fn generate(&mut self, settings: &generator::Settings) {
+        match settings.generate() {
             Ok(password) => {
                 replace_secret(&mut self.entry.password, &password);
                 self.generator_error = None;

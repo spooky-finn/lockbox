@@ -52,7 +52,7 @@ pub(crate) struct Unlocked {
     /// One-shot presentation event for the newly opened workspace.
     pub(super) unlock_spell: std::cell::Cell<Option<std::time::Instant>>,
     /// Generator settings last until the window closes; they are never saved.
-    pub(crate) generator: generator::Options,
+    pub(crate) generator: generator::Settings,
 }
 
 impl Unlocked {
@@ -85,7 +85,7 @@ impl Unlocked {
             error: None,
             record_created: 0,
             unlock_spell: Default::default(),
-            generator: generator::Options::default(),
+            generator: generator::Settings::default(),
         }
     }
 

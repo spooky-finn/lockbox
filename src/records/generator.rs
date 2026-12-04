@@ -1,10 +1,11 @@
-//! Random passwords from the operating system's random generator.
+//! Random passwords and passphrases from the operating system's random generator.
 
 use std::ops::RangeInclusive;
 
 use zeroize::Zeroizing;
 
 pub const LENGTH: RangeInclusive<usize> = 8..=128;
+pub(crate) const WORD_COUNT: RangeInclusive<usize> = 6..=12;
 
 const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
 const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -37,12 +38,56 @@ impl Default for Options {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    #[default]
+    Password,
+    Passphrase,
+}
+
+pub(crate) struct Settings {
+    pub(crate) mode: Mode,
+    pub(crate) password: Options,
+    pub(crate) word_count: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mode: Mode::default(),
+            password: Options::default(),
+            word_count: *WORD_COUNT.start(),
+        }
+    }
+}
+
+impl Settings {
+    pub(crate) fn entropy_bits(&self) -> f64 {
+        match self.mode {
+            Mode::Password => self.password.entropy_bits(),
+            Mode::Passphrase => {
+                let words = bip39::Language::English.word_list();
+                self.word_count as f64 * (words.len() as f64).log2()
+            }
+        }
+    }
+
+    pub(crate) fn generate(&self) -> Result<Zeroizing<String>, GeneratorError> {
+        match self.mode {
+            Mode::Password => generate(&self.password),
+            Mode::Passphrase => generate_passphrase(self.word_count),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum GeneratorError {
     #[error("select at least one character set")]
     NoCharacters,
     #[error("length must be between 8 and 128 characters")]
     InvalidLength,
+    #[error("word count must be between 6 and 12")]
+    InvalidWordCount,
 }
 
 impl Options {
@@ -105,6 +150,27 @@ pub fn generate(options: &Options) -> Result<Zeroizing<String>, GeneratorError> 
     }
 
     Ok(Zeroizing::new(chars.iter().collect()))
+}
+
+fn generate_passphrase(word_count: usize) -> Result<Zeroizing<String>, GeneratorError> {
+    if !WORD_COUNT.contains(&word_count) {
+        return Err(GeneratorError::InvalidWordCount);
+    }
+
+    // Use the dictionary alone. Each draw is independent and words may repeat.
+    let words = bip39::Language::English.word_list();
+    let max_word_length = words.iter().map(|word| word.len()).max().unwrap_or(0);
+    // Reserve space for the longest possible phrase to keep secret prefixes in one allocation.
+    let mut phrase = Zeroizing::new(String::with_capacity(
+        word_count * (max_word_length + 1) - 1,
+    ));
+    for i in 0..word_count {
+        if i > 0 {
+            phrase.push('-');
+        }
+        phrase.push_str(words[uniform(words.len())]);
+    }
+    Ok(phrase)
 }
 
 /// Uniform in `0..bound`: values from the incomplete last range are redrawn

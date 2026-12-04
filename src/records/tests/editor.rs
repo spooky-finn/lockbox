@@ -3,6 +3,7 @@ use crate::{
     records::{
         editor::Draft,
         entry::{Entry, Totp, TotpAlgorithm},
+        generator::{Mode, Settings},
     },
 };
 
@@ -117,4 +118,23 @@ fn only_record_edits_mark_the_draft_as_edited() {
     assert!(draft.set_field(super::Field::Title, "Example".into()));
     draft.schedule_autosave();
     assert!(draft.edited);
+}
+
+#[test]
+fn applying_a_passphrase_replaces_the_record_password_and_schedules_a_save() {
+    let mut entry = Entry::new();
+    entry.password = "previous password".into();
+    let mut draft = Draft::new(entry, false);
+    draft.generator_open = true;
+    let settings = Settings {
+        mode: Mode::Passphrase,
+        ..Settings::default()
+    };
+
+    draft.generate(&settings);
+
+    assert_eq!(draft.entry.password.split('-').count(), 6);
+    assert!(!draft.generator_open);
+    assert!(draft.edited);
+    assert!(draft.autosave_at.is_some());
 }

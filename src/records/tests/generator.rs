@@ -1,8 +1,40 @@
 use crate::records::generator::*;
 
 #[test]
+fn passphrase_uses_the_selected_number_of_hyphenated_words() {
+    let words = bip39::Language::English.word_list();
+    for word_count in [6, 12] {
+        let settings = Settings {
+            mode: Mode::Passphrase,
+            word_count,
+            ..Settings::default()
+        };
+        let passphrase = settings.generate().unwrap();
+        let generated: Vec<_> = passphrase.split('-').collect();
+        assert_eq!(generated.len(), word_count);
+        assert!(generated.iter().all(|word| words.contains(word)));
+    }
+}
+
+#[test]
+fn passphrase_validates_word_count_and_reports_word_entropy() {
+    let mut settings = Settings {
+        mode: Mode::Passphrase,
+        ..Settings::default()
+    };
+    assert_eq!(settings.entropy_bits(), 66.0);
+    for invalid_count in [5, 13] {
+        settings.word_count = invalid_count;
+        assert_eq!(
+            settings.generate().unwrap_err(),
+            GeneratorError::InvalidWordCount
+        );
+    }
+}
+
+#[test]
 fn default_password_has_the_length_and_only_allowed_characters() {
-    let password = generate(&Options::default()).unwrap();
+    let password = Settings::default().generate().unwrap();
     assert_eq!(password.chars().count(), 24);
     let allowed = format!("{LOWER}{UPPER}{DIGITS}{SYMBOLS}");
     assert!(password.chars().all(|c| allowed.contains(c)));

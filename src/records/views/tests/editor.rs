@@ -9,6 +9,60 @@ use crate::{
 use dioxus::prelude::*;
 
 #[test]
+fn selecting_passphrase_switches_generator_controls_and_preserves_password_options() {
+    use dioxus::dioxus_core::{AttributeValue, Mutation};
+    use dioxus::html::{EventData, SerializedFormData, SerializedHtmlEventConverter};
+    use kuchikiki::traits::TendrilSink;
+
+    dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let mut dom = mounted();
+    dom.in_scope(ScopeId::APP, || {
+        edit_unlocked(consume_context(), |u| {
+            u.start_edit();
+            u.draft.as_mut().unwrap().generator_open = true;
+            u.generator.password.length = 37;
+        });
+    });
+    let changes = dom.render_immediate_to_vec();
+    let selector = changes
+        .edits
+        .iter()
+        .find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "value",
+                value: AttributeValue::Text(value),
+                id,
+                ..
+            } if value == "password" => Some(*id),
+            _ => None,
+        })
+        .expect("the generator defaults to Password");
+    let change_mode = |dom: &mut VirtualDom, mode: &str| {
+        let data = SerializedFormData::new(mode.to_owned(), vec![]);
+        let event = Event::new(EventData::Form(data).into_any(), true);
+        dom.runtime().handle_event("change", event, selector);
+        dom.render_immediate_to_vec();
+        kuchikiki::parse_html()
+            .one(dioxus_ssr::render(dom))
+            .document_node
+    };
+    let passphrase = change_mode(&mut dom, "passphrase");
+    assert!(
+        passphrase
+            .select_first("#passphrase-word-count[value='6']")
+            .is_ok()
+    );
+    assert!(passphrase.select_first("#password-length").is_err());
+    let password = change_mode(&mut dom, "password");
+    assert!(
+        password
+            .select_first("#password-length[value='37']")
+            .is_ok()
+    );
+    assert!(password.select_first("#passphrase-word-count").is_err());
+}
+
+#[test]
 fn submitting_the_dioxus_form_saves_and_finishes_without_browser_navigation() {
     use dioxus::dioxus_core::Mutation;
     use dioxus::html::{EventData, SerializedFormData, SerializedHtmlEventConverter};
