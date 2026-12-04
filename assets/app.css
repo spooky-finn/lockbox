@@ -569,24 +569,6 @@ dt { color: var(--muted); font-size: 11px; }
     justify-self: start;
     line-height: 20px;
 }
-.field-label-tooltip {
-    position: absolute;
-    z-index: 1;
-    inset-inline-start: 0;
-    inset-block-end: 100%;
-    width: max-content;
-    padding: 4px 6px;
-    border: 1px solid var(--border);
-    border-radius: var(--button-radius);
-    color: var(--ink);
-    background: var(--surface);
-    box-shadow: var(--shadow);
-    line-height: 1.3;
-    opacity: 0;
-    pointer-events: none;
-}
-.field-label:hover .field-label-tooltip,
-.field-row:focus-within .field-label-tooltip { opacity: 1; pointer-events: auto; }
 dd { display: flex; align-items: center; gap: 7px; margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .field-value { flex: 1; min-width: 0; }
 .field-row > dd > .field-value { flex: 0 1 auto; }

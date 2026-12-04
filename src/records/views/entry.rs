@@ -89,7 +89,7 @@ pub(crate) fn EntryView() -> Element {
                     }
                 }
                 div { class: "field-row",
-                    FieldLabel { icon: Icon::Link, text: language.text(Text::Url), focusable: entry.url.is_empty() }
+                    FieldLabel { icon: Icon::Link, text: language.text(Text::Url) }
                     dd {
                         if entry.url.is_empty() {
                             span { class: "muted", "—" }
@@ -109,7 +109,7 @@ pub(crate) fn EntryView() -> Element {
                 if entry.totp.is_some() { TotpField {} }
 
                 div { class: "field-row notes-row",
-                    FieldLabel { icon: Icon::Note, text: language.text(Text::Note), focusable: entry.notes.is_empty() }
+                    FieldLabel { icon: Icon::Note, text: language.text(Text::Note) }
                     dd { class: "notes",
                         span { class: "field-value notes-value",
                             if entry.notes.is_empty() { span { class: "muted", "—" } }
@@ -192,7 +192,7 @@ fn TotpField() -> Element {
     let code = totp::code(settings, now);
     rsx! {
         div { class: "field-row totp-field",
-            FieldLabel { icon: Icon::Clock, text: language.text(Text::TOTPCode), focusable: code.is_err() }
+            FieldLabel { icon: Icon::Clock, text: language.text(Text::TOTPCode) }
             dd {
                 match code {
                     Ok(code) => rsx! {
