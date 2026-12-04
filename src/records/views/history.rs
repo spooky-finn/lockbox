@@ -1,4 +1,5 @@
 //! Record audit view and reversible deletion browser.
+use super::note::mask_spoilers;
 use crate::{
     desktop::{
         context::{Session, edit_unlocked},
@@ -236,12 +237,16 @@ fn record_diff(
         ),
     ] {
         if previous != value {
-            fields.push(field_diff(
-                language.text(label),
-                masked(previous, secret && !reveal),
-                masked(value, secret && !reveal),
-                secret && !reveal,
-            ));
+            let heading = language.text(label);
+            let change = if label == Text::Note && !reveal {
+                let before = mask_spoilers(previous);
+                let after = mask_spoilers(value);
+                field_diff(heading, &before, &after, before == after)
+            } else {
+                let hide = secret && !reveal;
+                field_diff(heading, masked(previous, hide), masked(value, hide), hide)
+            };
+            fields.push(change);
         }
     }
     if old.totp != new.totp {

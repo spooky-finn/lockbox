@@ -56,6 +56,24 @@ fn secret_changes_stay_masked_until_revealed() {
 }
 
 #[test]
+fn note_history_hides_multiline_spoilers_and_marks_secret_changes() {
+    let mut old = Entry::default();
+    old.notes = "Wallet\n||old-private-word\nsecond-word||\nBackup".into();
+    let mut new = old.clone();
+    new.notes = "Wallet\n||new-private-word\nsecond-word||\nBackup".into();
+    let hidden = render(Some(&old), Some(&new), false);
+    let revealed = render(Some(&old), Some(&new), true);
+    for word in ["old-private-word", "new-private-word", "second-word"] {
+        assert!(!hidden.contains(word));
+        assert!(revealed.contains(word));
+    }
+    assert!(hidden.contains("Wallet"));
+    assert!(hidden.contains("Backup"));
+    assert!(hidden.contains("diff-removed"));
+    assert!(hidden.contains("diff-added"));
+}
+
+#[test]
 fn creations_deletions_and_cleared_fields_have_correct_signs() {
     let mut entry = Entry::default();
     entry.title = "Created".into();

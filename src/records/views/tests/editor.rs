@@ -9,6 +9,21 @@ use crate::{
 use dioxus::prelude::*;
 
 #[test]
+fn opening_an_editor_keeps_saved_note_spoilers_hidden() {
+    let mut dom = mounted();
+    update(&mut dom, |state| {
+        edit_unlocked(state, |u| {
+            u.vault.test_entries_mut()[0].notes = "Wallet ||private-word||".into();
+            u.start_edit();
+        });
+    });
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Wallet"));
+    assert!(!html.contains("private-word"));
+    assert!(!html.contains("id=\"entry-notes\""));
+}
+
+#[test]
 fn selecting_passphrase_switches_generator_controls_and_preserves_password_options() {
     use dioxus::dioxus_core::{AttributeValue, Mutation};
     use dioxus::html::{EventData, SerializedFormData, SerializedHtmlEventConverter};

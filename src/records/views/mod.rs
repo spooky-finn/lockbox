@@ -8,6 +8,7 @@ mod field_label;
 pub(crate) mod folder_select;
 pub(crate) mod generator;
 pub(crate) mod history;
+pub(crate) mod note;
 pub(crate) mod sidebar;
 pub(crate) mod totp;
 pub(crate) mod tree;

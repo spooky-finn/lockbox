@@ -5,6 +5,7 @@ use crate::desktop::{
     i18n::Text,
     session::Screen,
 };
+use crate::records::views::note::render_note;
 use dioxus::prelude::*;
 
 #[component]
@@ -62,7 +63,7 @@ pub(super) fn SyncReview() -> Element {
                                     match &version.value {
                                         Some(crate::sync::protocol::Value::Entry(entry)) => rsx! {
                                             p { {language.format(Text::Password2, &[entry.password.as_str()])} }
-                                            p { {language.format(Text::Notes, &[entry.notes.as_str()])} }
+                                            p { class: "notes-value", {language.format(Text::Notes, &[""])} {render_note(&entry.notes, &format!("{}-{}", version.revision.change, version.revision.index))} }
                                             p { {language.format(Text::Folder2, &[entry.folder_id.as_deref().unwrap_or_default()])} }
                                             if let Some(totp) = &entry.totp { p { {language.format(Text::TotpDetails, &[totp.secret.as_str(), &format!("{:?}", totp.algorithm), &totp.digits.to_string(), &totp.period.to_string()])} } }
                                         },
@@ -99,7 +100,11 @@ pub(super) fn SyncReview() -> Element {
                                 if revealed_drafts.read().contains(&edit.hash) {
                                     for mutation in &edit.transaction.mutations {
                                         match &mutation.value {
-                                            Some(crate::sync::protocol::Value::Entry(entry)) => rsx! { p { "{entry.title} · {entry.username} · {entry.url}" } p { {language.format(Text::Password2, &[entry.password.as_str()])} } p { "{entry.notes}" } },
+                                            Some(crate::sync::protocol::Value::Entry(entry)) => rsx! {
+                                                p { "{entry.title} · {entry.username} · {entry.url}" }
+                                                p { {language.format(Text::Password2, &[entry.password.as_str()])} }
+                                                p { class: "notes-value", {render_note(&entry.notes, &format!("{}-{}", edit.hash, entry.id))} }
+                                            },
                                             Some(crate::sync::protocol::Value::Folder(folder)) => rsx! { p { {language.format(Text::Folder3, &[folder.name.as_str()])} } },
                                             None => rsx! { p { {language.format(Text::Deletion, &[mutation.entity.id.as_str()])} } },
                                         }

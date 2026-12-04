@@ -864,7 +864,14 @@ button.copy-value:disabled { opacity: 1; }
 
 /* Record fields keep the same geometry in reading and editing modes. */
 button.copy-value.title-value { display: block; font: inherit; line-height: 1.2; letter-spacing: inherit; width: 100%; min-height: 26px; padding: 0; margin: 0; }
-.notes-value { -webkit-user-select: text; user-select: text; cursor: text; }
+.notes-value { -webkit-user-select: text; user-select: text; cursor: text; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-spoiler { display: inline-block; min-height: 0; padding: 1px 6px; font-size: 11px; vertical-align: baseline; }
+.note-spoiler-content { cursor: pointer; border-radius: 3px; }
+.note-spoiler-blur { display: inline-block; padding-inline: 4px; color: var(--muted); filter: blur(2.5px); user-select: none; }
+.note-spoiler-hide { min-height: 20px; width: 20px; padding: 2px; margin-inline-start: 3px; vertical-align: middle; color: var(--muted); }
+.note-spoiler-hide > .symbol { width: 13px; height: 13px; flex-basis: 13px; }
+:is(.note-spoiler, .note-spoiler-content, .note-spoiler-hide):focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+.note-editor { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
 .entry-detail .detail-title { position: relative; }
 .entry-detail .detail-title > .copy-indicator { position: absolute; top: 100%; }
 button.copy-value:focus-visible, button.identifier:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }

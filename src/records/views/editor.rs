@@ -1,3 +1,4 @@
+use super::note::{has_spoiler, mask_spoilers};
 use crate::desktop::i18n::Text;
 use crate::records::dialogs;
 
@@ -55,6 +56,8 @@ pub(crate) fn DraftView() -> Element {
     };
     let url_label = language.text(Text::Url);
     let note_label = language.text(Text::Note);
+    let note_has_spoiler = has_spoiler(&entry.notes);
+    let mut note_hidden = use_signal(|| note_has_spoiler);
     rsx! {
         form { class: "draft entry-detail", aria_busy: unlocked.saving_draft().to_string(), aria_label: if draft.is_new { language.text(Text::NewEntry) } else { language.text(Text::EditEntry) },
             onkeydown: move |event: KeyboardEvent| {
@@ -95,11 +98,24 @@ pub(crate) fn DraftView() -> Element {
                     input { onkeydown: move |event| finish_on_enter(state, event), id: "entry-url", class: "field-value", placeholder: url_label, aria_label: url_label, onmounted: move |event| async move { if focus_field == Some(Field::Url) { let _ = event.data.set_focus(true).await; } }, value: "{entry.url}", oninput: move |e| set_field(state, Field::Url, e.value()), onblur: move |_| draft_control(state, Control::RefreshWebsiteIcon) }
                 }
                 div { class: "field-row notes-row",
-                    textarea { id: "entry-notes", spellcheck: "false", "autocorrect": "off", "autocapitalize": "off", class: "field-value", placeholder: note_label, aria_label: note_label,
-                        rows: entry.notes.lines().take(8).count().max(1),
-                        onmounted: move |event| async move { if focus_field == Some(Field::Notes) { let _ = event.data.set_focus(true).await; } },
-                        oninput: move |e| set_field(state, Field::Notes, e.value()),
-                        InitialNote {}
+                    div { class: "field-value note-editor",
+                        if note_hidden() {
+                            div { class: "notes-value", {mask_spoilers(&entry.notes)} }
+                        } else {
+                            textarea { id: "entry-notes", spellcheck: "false", "autocorrect": "off", "autocapitalize": "off", placeholder: note_label, aria_label: note_label, aria_describedby: "note-spoiler-hint",
+                                rows: entry.notes.lines().take(8).count().max(1),
+                                onmounted: move |event| async move { if note_has_spoiler || focus_field == Some(Field::Notes) { let _ = event.data.set_focus(true).await; } },
+                                oninput: move |e| set_field(state, Field::Notes, e.value()),
+                                InitialNote {}
+                            }
+                            small { id: "note-spoiler-hint", class: "muted", {language.text(Text::NoteSpoilerHint)} }
+                        }
+                        if note_has_spoiler || note_hidden() {
+                            button { class: "note-spoiler", r#type: "button",
+                                onclick: move |_| note_hidden.toggle(),
+                                {language.text(if note_hidden() { Text::EditHiddenNote } else { Text::HideSpoilers })}
+                            }
+                        }
                     }
                 }
             }

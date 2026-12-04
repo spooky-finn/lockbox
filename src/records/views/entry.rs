@@ -1,4 +1,5 @@
 use super::field_label::FieldLabel;
+use super::note::render_note;
 use crate::desktop::i18n::Text;
 use crate::records::dialogs;
 
@@ -112,7 +113,7 @@ pub(crate) fn EntryView() -> Element {
                     dd { class: "notes",
                         span { class: "field-value notes-value",
                             if entry.notes.is_empty() { span { class: "muted", "—" } }
-                            else { "{entry.notes}" }
+                            else { {render_note(&entry.notes, &format!("{}-{}", entry.id, unlocked.vault.records_revision()))} }
                         }
                     }
                 }

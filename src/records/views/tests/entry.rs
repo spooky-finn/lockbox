@@ -396,6 +396,103 @@ fn notes_render_as_selectable_plain_text() {
 }
 
 #[test]
+fn note_spoilers_reveal_then_copy_and_hide_independently() {
+    use crate::desktop::context::SecurityHandle;
+    use crate::platform::clipboard::{Guard, tests::FakeBoard};
+    use dioxus::dioxus_core::{AttributeValue, Mutation};
+    use dioxus::html::{EventData, SerializedHtmlEventConverter, SerializedMouseData};
+    use dioxus::prelude::*;
+    use kuchikiki::traits::TendrilSink;
+
+    dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let mut dom = mounted();
+    let clipboard = FakeBoard::default();
+    dom.in_scope(ScopeId::APP, || {
+        consume_context::<SecurityHandle>().borrow_mut().clipboard =
+            Guard::new(Box::new(clipboard.clone()));
+        edit_unlocked(consume_context(), |u| {
+            u.vault.test_entries_mut()[0].notes =
+                "Wallet ||private-one\nword-two|| backup ||private-three||".into();
+        });
+    });
+    let changes = dom.render_immediate_to_vec();
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Wallet"));
+    assert!(html.contains("backup"));
+    assert!(!html.contains("private-one"));
+    assert!(!html.contains("word-two"));
+    assert!(!html.contains("private-three"));
+    let document = kuchikiki::parse_html().one(html).document_node;
+    assert!(document.select_first(".notes-value button").is_err());
+    assert_eq!(document.select(".note-spoiler-blur").unwrap().count(), 2);
+    let spoilers: Vec<_> = changes
+        .edits
+        .iter()
+        .filter_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "aria-expanded",
+                value: AttributeValue::Text(value),
+                id,
+                ..
+            } if value == "false" => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spoilers.len(), 2);
+    let click = |dom: &mut VirtualDom, target| {
+        dom.runtime().handle_event(
+            "click",
+            Event::new(
+                EventData::Mouse(SerializedMouseData::default()).into_any(),
+                true,
+            ),
+            target,
+        );
+        dom.render_immediate_to_vec()
+    };
+    let revealed = click(&mut dom, spoilers[0]);
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("private-one\nword-two"));
+    assert!(!html.contains("private-three"));
+    assert!(clipboard.0.borrow().is_none());
+
+    click(&mut dom, spoilers[0]);
+    assert_eq!(
+        clipboard.0.borrow().as_deref(),
+        Some("private-one\nword-two")
+    );
+    assert!(dioxus_ssr::render(&dom).contains("private-one\nword-two"));
+
+    let hide = revealed
+        .edits
+        .iter()
+        .find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "aria-label",
+                value: AttributeValue::Text(label),
+                id,
+                ..
+            } if label == "Скрыть текст" => Some(*id),
+            _ => None,
+        })
+        .expect("revealed spoilers have a hide control");
+    click(&mut dom, hide);
+    assert!(!dioxus_ssr::render(&dom).contains("private-one"));
+    click(&mut dom, spoilers[0]);
+    update(&mut dom, |state| {
+        edit_unlocked(state, |u| {
+            let mut other = crate::records::entry::Entry::new();
+            other.notes = "Other wallet ||other-private-word||".into();
+            u.selected = Some(other.id.clone());
+            u.vault.test_entries_mut().push(other);
+        });
+    });
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Other wallet"));
+    assert!(!html.contains("other-private-word"));
+}
+
+#[test]
 fn clock_ticks_update_totp_without_rerendering_the_record_card() {
     use crate::desktop::context::Clock;
     use dioxus::prelude::*;
