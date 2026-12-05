@@ -61,10 +61,20 @@ pub(crate) fn render_note(note: &str, scope: &str) -> Element {
 fn NoteSpoiler(text: ReadSignal<Zeroizing<String>>) -> Element {
     let language = use_language();
     let mut revealed = use_signal(|| false);
+    let mut copied = use_signal(|| None::<std::time::Instant>);
     let mut content = use_signal(|| None::<MountedEvent>);
     let activate = use_callback(move |(): ()| {
         if *revealed.peek() {
-            runtime::copy_text(text.peek().as_str());
+            if runtime::copy_text(text.peek().as_str()) {
+                let marker = std::time::Instant::now();
+                copied.set(Some(marker));
+                spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    if *copied.peek() == Some(marker) {
+                        copied.set(None);
+                    }
+                });
+            }
         } else {
             revealed.set(true);
         }
@@ -96,10 +106,14 @@ fn NoteSpoiler(text: ReadSignal<Zeroizing<String>>) -> Element {
                 span { class: "note-spoiler-blur", aria_hidden: "true", "•••••• ••••• •••••••" }
             }
         }
+        if revealed() && copied().is_some() {
+            span { class: "copy-indicator note-spoiler-copied", role: "status", {language.text(Text::Copied)} }
+        }
         if revealed() {
             button { class: "quiet note-spoiler-hide", r#type: "button", title: hide_label, aria_label: hide_label,
                 onclick: move |_| {
                     revealed.set(false);
+                    copied.set(None);
                     if let Some(target) = content.peek().clone() {
                         spawn(async move { let _ = target.data.set_focus(true).await; });
                     }

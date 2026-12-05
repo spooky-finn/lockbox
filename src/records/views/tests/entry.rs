@@ -400,6 +400,11 @@ fn notes_render_as_selectable_plain_text() {
 
 #[test]
 fn note_spoilers_reveal_then_copy_and_hide_independently() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
     use crate::desktop::context::SecurityHandle;
     use crate::platform::clipboard::{Guard, tests::FakeBoard};
     use dioxus::dioxus_core::{AttributeValue, Mutation};
@@ -465,6 +470,7 @@ fn note_spoilers_reveal_then_copy_and_hide_independently() {
         Some("private-one\nword-two")
     );
     assert!(dioxus_ssr::render(&dom).contains("private-one\nword-two"));
+    assert!(dioxus_ssr::render(&dom).contains("note-spoiler-copied"));
 
     let hide = revealed
         .edits

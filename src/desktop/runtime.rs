@@ -438,18 +438,20 @@ pub(crate) fn copy(field: CopyField) -> bool {
 }
 
 /// A selection copied with the native Copy item, routed through the guard.
-pub(crate) fn copy_text(text: &str) {
+pub(crate) fn copy_text(text: &str) -> bool {
     let mut state = consume_context::<Session>();
     let error = consume_context::<SecurityHandle>()
         .borrow_mut()
         .copy_text(text)
         .err();
+    let copied = error.is_none();
     if error.is_some()
         && let Screen::Unlocked(u) = &mut *state.write()
     {
         u.error = error;
     }
     publish_status();
+    copied
 }
 
 #[cfg(test)]
