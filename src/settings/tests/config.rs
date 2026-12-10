@@ -8,6 +8,7 @@ fn remembered_path_survives_a_restart() {
         language: crate::settings::language::Language::English,
         last_vault: Some("/tmp/vault.lbx".into()),
         recent_vaults: vec!["/tmp/vault.lbx".into()],
+        vault_last_used: [("/tmp/vault.lbx".into(), 1_700_000_000)].into(),
         touch_id: vec!["00ff".into()],
         touch_id_fingers: [("00ff".into(), "ab12".into())].into(),
         touch_id_saved_at: [("00ff".into(), 1_700_000_000)].into(),

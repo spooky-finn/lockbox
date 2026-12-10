@@ -144,6 +144,7 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
 .lock-emblem button.lock-badge:hover:not(:disabled) { background: #36383b; box-shadow: 0 3px 9px rgb(0 0 0 / 20%); }
 .unlock-title { font-size: 20px; font-weight: 650; line-height: 1.25; letter-spacing: -.5px; }
 .unlock-path { max-width: 100%; margin-top: 6px; color: var(--lock-secondary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.unlock-dates { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 12px; margin-top: 4px; color: var(--lock-secondary); font-size: 11px; line-height: 1.4; }
 .unlock-description { max-width: 320px; margin-top: 12px; color: var(--lock-secondary); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .unlock-form { display: flex; flex-direction: column; gap: 12px; width: 240px; max-width: 100%; margin-top: 28px; }
 .lock-screen.recovery-screen { display: flex; flex-direction: column; gap: 24px; }

@@ -12,6 +12,24 @@ fn at(path: &std::path::Path) -> Settings {
 }
 
 #[test]
+fn last_used_follows_rename_and_is_removed_when_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = at(&dir.path().join("config.json"));
+    let old = dir.path().join("old.lbx");
+    let new = dir.path().join("new.lbx");
+    settings
+        .update(|config| {
+            config.vault_last_used.insert(old.clone(), 123);
+        })
+        .unwrap();
+    settings.rename_local_vault(&old, &new).unwrap();
+    assert_eq!(settings.config.vault_last_used.get(&new), Some(&123));
+    assert!(!settings.config.vault_last_used.contains_key(&old));
+    settings.forget_local_vault(&new, "id").unwrap();
+    assert!(settings.config.vault_last_used.is_empty());
+}
+
+#[test]
 fn alias_overrides_shared_renames_until_cleared() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.json");

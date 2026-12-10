@@ -28,6 +28,9 @@ pub struct Config {
     /// Successfully opened profiles, most recent first. Paths only, no secrets.
     #[serde(default)]
     pub recent_vaults: Vec<PathBuf>,
+    /// Most recent successful unlock on this installation, in Unix seconds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vault_last_used: BTreeMap<PathBuf, u64>,
     /// Display names for cloud profiles, available before password unlock.
     #[serde(default)]
     pub space_names: std::collections::BTreeMap<PathBuf, String>,
@@ -67,6 +70,7 @@ impl Default for Config {
             vault_icons: BTreeMap::new(),
             last_vault: None,
             recent_vaults: Vec::new(),
+            vault_last_used: BTreeMap::new(),
             space_names: Default::default(),
             vault_aliases: Default::default(),
             touch_id: Vec::new(),

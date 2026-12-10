@@ -96,6 +96,18 @@ pub(crate) fn LockedView() -> Element {
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_default();
+    let file_created = locked
+        .path
+        .as_ref()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|metadata| metadata.created().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| crate::desktop::time::utc_timestamp(duration.as_secs()));
+    let last_used = locked
+        .path
+        .as_ref()
+        .and_then(|path| preferences.config.vault_last_used.get(path))
+        .map(|&time| crate::desktop::time::utc_timestamp(time));
     let weak_password = ((create && !identity_unlock) || recovering)
         && !locked.password.is_empty()
         && locked.password.chars().count() < MIN_PASSWORD_CHARS;
@@ -168,6 +180,12 @@ pub(crate) fn LockedView() -> Element {
                 }
                 if base_unlock && !path.is_empty() {
                     p { class: "unlock-path", "{path}" }
+                    if file_created.is_some() || last_used.is_some() {
+                        div { class: "unlock-dates",
+                            if let Some(created) = file_created { span { {language.format(Text::VaultFileCreated, &[format!("{created} UTC")])} } }
+                            if let Some(used) = last_used { span { {language.format(Text::VaultLastUsed, &[format!("{used} UTC")])} } }
+                        }
+                    }
                 }
                 if create || recovering || (!ready && locked.path.is_some()) {
                     p { class: "unlock-description", title: "{path}",

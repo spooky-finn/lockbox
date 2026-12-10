@@ -61,6 +61,7 @@ impl Settings {
     pub(crate) fn forget_local_vault(&mut self, path: &Path, id: &str) -> Result<(), String> {
         self.update(|config| {
             config.recent_vaults.retain(|known| known != path);
+            config.vault_last_used.remove(path);
             if config.last_vault.as_deref() == Some(path) {
                 config.last_vault = None;
             }
@@ -111,6 +112,12 @@ impl Settings {
             config.space_names.remove(source);
             config.space_names.remove(destination);
             config.vault_aliases.remove(destination);
+            config.vault_last_used.remove(destination);
+            if let Some(last_used) = config.vault_last_used.remove(source) {
+                config
+                    .vault_last_used
+                    .insert(destination.to_path_buf(), last_used);
+            }
             if let Some(alias) = config.vault_aliases.remove(source) {
                 config
                     .vault_aliases

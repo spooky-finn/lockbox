@@ -196,7 +196,18 @@ impl Screen {
                     .map(|profile| profile.space_name.to_owned()),
             )
             .err();
-        let icon_error = settings.cache_vault_icon(&opened.vault).err();
+        let last_used_error = settings
+            .update(|config| {
+                config.vault_last_used.insert(
+                    opened.vault.path().to_path_buf(),
+                    crate::desktop::time::unix_now(),
+                );
+            })
+            .err();
+        let icon_error = settings
+            .cache_vault_icon(&opened.vault)
+            .err()
+            .or(last_used_error);
         let mut unlocked = Unlocked::new(opened.vault);
         unlocked.touch_id = touch_id;
         if joining {
