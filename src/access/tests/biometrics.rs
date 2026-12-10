@@ -23,6 +23,28 @@ fn finish(control: &mut TouchId, vault: &Vault, settings: &mut Settings) -> Resu
 }
 
 #[test]
+fn default_enrollment_requires_available_touch_id_and_confirmation() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = unlocked(&directory);
+    let mut settings = Settings {
+        config: Config::default(),
+        path: None,
+    };
+    let fake = Arc::new(FakeBiometrics::default());
+    let mut control = TouchId::default();
+    control.enable_by_default(&workspace.vault, &mut settings, fake.clone());
+    assert!(control.pending.is_none());
+    control.available = true;
+    control.enable_by_default(&workspace.vault, &mut settings, fake.clone());
+    assert!(control.pending.is_some());
+    assert!(!control.enabled);
+    finish(&mut control, &workspace.vault, &mut settings).unwrap();
+    assert!(control.enabled);
+    control.enable_by_default(&workspace.vault, &mut settings, fake);
+    assert!(control.pending.is_none());
+}
+
+#[test]
 fn enabling_saves_preferences_after_poll_and_disabling_removes_the_key() {
     let directory = tempfile::tempdir().unwrap();
     let workspace = unlocked(&directory);

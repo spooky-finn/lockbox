@@ -127,9 +127,8 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
 }
 .app::before { display: none; }
 .sidebar { background: var(--subtle); border-right: 1px solid var(--border); }
-.record-tabs { display: flex; gap: 4px; max-width: 100%; overflow-x: auto; border-bottom: 1px solid var(--border); }
-.record-tab { display: flex; align-items: center; min-width: 0; max-width: 220px; border-bottom: 2px solid transparent; }
-.record-tab.active { border-bottom-color: var(--accent); }
+.record-tabs { display: flex; gap: 4px; margin: -16px -20px 16px; overflow-x: auto; border-bottom: 1px solid var(--separator); }
+.record-tab { display: flex; align-items: center; min-width: 0; max-width: 220px; }
 .record-tab-select { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .record-tab > .icon-button { flex: 0 0 auto; }
 
@@ -148,8 +147,8 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
 .lock-emblem .touch-id > .symbol { width: 22px; height: 22px; }
 .lock-emblem button.lock-badge:hover:not(:disabled) { background: #36383b; box-shadow: 0 3px 9px rgb(0 0 0 / 20%); }
 .unlock-title { font-size: 20px; font-weight: 650; line-height: 1.25; letter-spacing: -.5px; }
-.unlock-path { max-width: 100%; margin-top: 6px; color: var(--lock-secondary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
-.unlock-dates { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 12px; margin-top: 4px; color: var(--lock-secondary); font-size: 11px; line-height: 1.4; }
+.unlock-vault-details { position: absolute; z-index: 5; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); display: none; flex-direction: column; gap: 4px; width: max-content; max-width: min(360px, calc(100vw - 48px)); padding: 8px 10px; border: 1px solid var(--lock-secondary); border-radius: var(--button-radius); color: var(--lock-ink); background: var(--lock-canvas); font-size: 11px; line-height: 1.4; text-align: left; overflow-wrap: anywhere; }
+.unlock-emblem:hover .unlock-vault-details, .unlock-emblem:focus .unlock-vault-details { display: flex; }
 .unlock-description { max-width: 320px; margin-top: 12px; color: var(--lock-secondary); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .unlock-form { display: flex; flex-direction: column; gap: 12px; width: 240px; max-width: 100%; margin-top: 28px; }
 .lock-screen.recovery-screen { display: flex; flex-direction: column; gap: 24px; }
@@ -720,6 +719,7 @@ code { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; overflow-w
 @media (max-width: 800px) and (min-width: 641px) {
     .workspace { --sidebar-default-width: 200px; }
     .detail { padding: 14px 16px; }
+    .record-tabs { margin: -14px -16px 14px; }
     .draft { padding: 16px; }
 }
 @media (max-width: 640px) {
@@ -734,6 +734,7 @@ code { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; overflow-w
     .workspace.has-detail .sidebar { display: none; }
     .mobile-back { display: inline-flex; margin: 0 0 10px; color: var(--accent-ink); }
     .detail { flex: 1; padding: 16px 20px 28px; }
+    .record-tabs { margin: -16px -20px 16px; }
     .detail-heading { margin: 0 0 12px; gap: 8px; flex-wrap: wrap; }
     .detail-title { flex: 1; min-width: 80px; }
     .entry-actions { margin-left: auto; }

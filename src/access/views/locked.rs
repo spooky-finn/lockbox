@@ -102,12 +102,12 @@ pub(crate) fn LockedView() -> Element {
         .and_then(|path| std::fs::metadata(path).ok())
         .and_then(|metadata| metadata.created().ok())
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| crate::desktop::time::utc_timestamp(duration.as_secs()));
+        .map(|duration| crate::desktop::time::utc_timestamp(duration.as_secs())[..10].to_owned());
     let last_used = locked
         .path
         .as_ref()
         .and_then(|path| preferences.config.vault_last_used.get(path))
-        .map(|&time| crate::desktop::time::utc_timestamp(time));
+        .map(|&time| crate::desktop::time::utc_timestamp(time)[..10].to_owned());
     let weak_password = ((create && !identity_unlock) || recovering)
         && !locked.password.is_empty()
         && locked.password.chars().count() < MIN_PASSWORD_CHARS;
@@ -132,7 +132,8 @@ pub(crate) fn LockedView() -> Element {
         section { class: if base_unlock { "lock-screen base-unlock" } else if key_setup || identity_setup || cloud_password || recovering { "lock-screen recovery-screen" } else { "lock-screen" }, aria_label: language.text(if key_setup { Text::EncryptionKeySetup } else { Text::UnlockVault }),
             div { class: "unlock-content",
                 if base_unlock {
-                    div { class: "unlock-emblem", aria_hidden: "true",
+                    div { class: "unlock-emblem", tabindex: if path.is_empty() { None } else { Some("0") },
+                        aria_describedby: if path.is_empty() { None } else { Some("unlock-vault-details") },
                         if let Some(icon) = vault_icon {
                             div { class: "unlock-vault-icon",
                                 VaultIcon { icon: Some(icon.clone()), fallback: Icon::Lock }
@@ -141,6 +142,13 @@ pub(crate) fn LockedView() -> Element {
                             div { class: "unlock-lock",
                                 span { class: "unlock-lock-shackle" }
                                 span { class: "unlock-lock-body", span { class: "unlock-lock-face" } }
+                            }
+                        }
+                        if !path.is_empty() {
+                            div { id: "unlock-vault-details", class: "unlock-vault-details", role: "tooltip",
+                                span { class: "unlock-path", "{path}" }
+                                if let Some(created) = &file_created { span { {language.format(Text::VaultFileCreated, &[created.clone()])} } }
+                                if let Some(used) = &last_used { span { {language.format(Text::VaultLastUsed, &[used.clone()])} } }
                             }
                         }
                     }
@@ -175,15 +183,6 @@ pub(crate) fn LockedView() -> Element {
                     if let Some(path) = next {
                         IconButton { class: "quiet unlock-next", icon: Icon::ArrowRight, label: language.text(Text::NextVault), disabled: busy,
                             onclick: move |_| profiles::select_profile(path.clone()),
-                        }
-                    }
-                }
-                if base_unlock && !path.is_empty() {
-                    p { class: "unlock-path", "{path}" }
-                    if file_created.is_some() || last_used.is_some() {
-                        div { class: "unlock-dates",
-                            if let Some(created) = file_created { span { {language.format(Text::VaultFileCreated, &[format!("{created} UTC")])} } }
-                            if let Some(used) = last_used { span { {language.format(Text::VaultLastUsed, &[format!("{used} UTC")])} } }
                         }
                     }
                 }

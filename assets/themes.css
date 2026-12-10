@@ -97,6 +97,11 @@
     box-shadow: var(--sheet-shadow);
     padding: clamp(12px, 2.4vw, 24px);
 }
+.app[data-preset] .entry-detail {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
 .app[data-preset] .record-read {
     padding-block: clamp(14px, 2vw, 20px);
 }

@@ -134,6 +134,17 @@ impl Drop for Enrolment {
 }
 
 impl TouchId {
+    pub(crate) fn enable_by_default(
+        &mut self,
+        vault: &Vault,
+        settings: &mut Settings,
+        biometrics: Arc<dyn Biometrics>,
+    ) {
+        if self.available && !self.enabled {
+            self.set(vault, settings, biometrics, true);
+        }
+    }
+
     pub fn open(
         vault: &Vault,
         settings: &mut Settings,

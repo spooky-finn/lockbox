@@ -363,6 +363,7 @@ fn poll_session(mut state: Session) {
         Screen::Locked(form) => {
             let language = settings.peek().config.language;
             let ordinary_unlock = form.mode == Mode::Open && !form.recovering;
+            let new_vault = form.mode == Mode::Create;
 
             let opened = form.poll(hardware.for_language(language));
             if let Some(change) = form.lock_file_change.take() {
@@ -388,6 +389,13 @@ fn poll_session(mut state: Session) {
                 );
                 if let Screen::Unlocked(u) = &mut *screen {
                     u.set_save_wake(try_consume_context::<SaveWake>());
+                    if new_vault {
+                        u.touch_id.enable_by_default(
+                            &u.vault,
+                            &mut settings.write(),
+                            hardware.for_language(language),
+                        );
+                    }
                     if ordinary_unlock
                         && active
                         && getrandom::u32().is_ok_and(|roll| roll.is_multiple_of(32))
