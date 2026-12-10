@@ -98,6 +98,7 @@ pub(crate) fn UnlockedView() -> Element {
             },
             if settings_open { crate::settings::view::SettingsSidebar { section: settings_section } } else { Sidebar {} }
             section { class: "detail",
+                if !settings_open && !sharing_open && !records_open { RecordTabs {} }
                 if !records_open && (settings_open || sharing_open || (!editing && has_detail)) {
                     IconButton { class: "mobile-back quiet", icon: Icon::ArrowLeft,
                         label: if settings_open || sharing_open { language.text(Text::BackToVault) } else { language.text(Text::BackToList) },
@@ -117,6 +118,45 @@ pub(crate) fn UnlockedView() -> Element {
                 else if sharing_open { crate::sharing::views::SharingView {} }
                 else if records_open { crate::records::views::history::RecordsView { key: "{layout.selected:?}:{layout.page == Page::Trash}" } }
                 else { VaultContent {} }
+            }
+        }
+    }
+}
+
+#[component]
+fn RecordTabs() -> Element {
+    let state = use_context::<Session>();
+    let language = crate::desktop::i18n::use_language();
+    let screen = state.read();
+    let Screen::Unlocked(unlocked) = &*screen else {
+        return rsx! {};
+    };
+    if unlocked.record_tabs.is_empty() {
+        return rsx! {};
+    }
+    let editing = unlocked.is_editing();
+    rsx! {
+        nav { class: "record-tabs", aria_label: language.text(Text::YourSpaces),
+            for id in unlocked.record_tabs.iter() {
+                if let Some(entry) = unlocked.vault.entries().iter().find(|entry| &entry.id == id) {
+                    { let select_id = id.clone(); let close_id = id.clone(); let active = unlocked.selected.as_ref() == Some(id);
+                    rsx! { div { class: if active { "record-tab active" } else { "record-tab" },
+                        button { class: "record-tab-select quiet", r#type: "button", disabled: editing,
+                            aria_current: active.then_some("page"), onclick: move |_| navigate(state, crate::desktop::workspace::Destination::Entry(select_id.clone())),
+                            "{entry.title}"
+                        }
+                        IconButton { class: "quiet", icon: Icon::Close, label: language.text(Text::MenuCloseTab), disabled: editing,
+                            onclick: move |_| edit_workspace_ui(state, |u| {
+                                let active = u.selected.as_ref() == Some(&close_id);
+                                u.record_tabs.retain(|id| id != &close_id);
+                                if active {
+                                    if let Some(next) = u.record_tabs.last().cloned() { u.request_navigation(crate::desktop::workspace::Destination::Entry(next)); }
+                                    else { u.request_navigation(crate::desktop::workspace::Destination::Close); }
+                                }
+                            }),
+                        }
+                    } } }
+                }
             }
         }
     }

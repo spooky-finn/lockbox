@@ -127,6 +127,11 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
 }
 .app::before { display: none; }
 .sidebar { background: var(--subtle); border-right: 1px solid var(--border); }
+.record-tabs { display: flex; gap: 4px; max-width: 100%; overflow-x: auto; border-bottom: 1px solid var(--border); }
+.record-tab { display: flex; align-items: center; min-width: 0; max-width: 220px; border-bottom: 2px solid transparent; }
+.record-tab.active { border-bottom-color: var(--accent); }
+.record-tab-select { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.record-tab > .icon-button { flex: 0 0 auto; }
 
 /* Vault access */
 .app.is-locked { color: var(--lock-ink); background: var(--lock-canvas); }

@@ -340,7 +340,14 @@ impl RenderCache {
                             button { class: if selected { "entry-row selected" } else { "entry-row" },
                                 "data-kind": "entry", "data-id": "{id}",
                                 r#type: "button", aria_current: "{selected}", disabled: editing,
-                                onclick: move |_| navigate(state, Destination::Entry(id.clone())),
+                                onclick: move |event| {
+                                    if event.modifiers().meta() || event.modifiers().ctrl() {
+                                        event.prevent_default();
+                                        edit_unlocked(state, |u| u.open_record_tab(id.clone()));
+                                    } else {
+                                        navigate(state, Destination::Entry(id.clone()));
+                                    }
+                                },
                                 EntryIcon { title: title.clone(), slug: icon.clone(), url: url.clone() }
                                 span { class: "entry-row-title", "{title}" }
                             }

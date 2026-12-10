@@ -1,6 +1,23 @@
 use crate::desktop::test_support::{add, reopen, unlocked};
 
 #[test]
+fn record_tabs_share_the_workspace_and_open_in_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut workspace = unlocked(&dir);
+    let first = add(&mut workspace, "First", "", "");
+    let second = add(&mut workspace, "Second", "", "");
+    workspace.select(first.clone());
+    workspace.open_record_tab(second.clone());
+    assert_eq!(workspace.selected.as_ref(), Some(&first));
+    assert_eq!(workspace.record_tabs, vec![first.clone(), second.clone()]);
+    workspace.open_record_tab(second.clone());
+    assert_eq!(workspace.record_tabs.len(), 2);
+    workspace.select(second.clone());
+    assert_eq!(workspace.selected.as_ref(), Some(&second));
+    assert_eq!(workspace.record_tabs, vec![first, second]);
+}
+
+#[test]
 fn new_entry_defaults_to_root_with_a_folder_selected() {
     use crate::{desktop::workspace::Destination, records::folder::Folder};
 

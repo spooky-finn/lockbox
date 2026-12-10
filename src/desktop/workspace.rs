@@ -42,6 +42,8 @@ pub(crate) struct Unlocked {
     pub(crate) touch_id: TouchId,
     pub(crate) search: String,
     pub(crate) selected: Option<String>,
+    /// Record tabs are views into this workspace's single unlocked vault.
+    pub(crate) record_tabs: Vec<String>,
     pub(crate) draft: Option<Draft>,
     pub(super) draft_saves: DraftSaves,
     pub(super) review_cache: crate::desktop::sync_review::ReviewCache,
@@ -80,6 +82,7 @@ impl Unlocked {
             touch_id: TouchId::default(),
             search: String::new(),
             selected: None,
+            record_tabs: Vec::new(),
             draft: None,
             draft_saves: DraftSaves::default(),
             review_cache: Default::default(),
@@ -175,8 +178,29 @@ impl Unlocked {
         self.select_entry(id);
     }
 
+    pub(crate) fn open_record_tab(&mut self, id: String) {
+        if !self.vault.entries().iter().any(|entry| entry.id == id) {
+            return;
+        }
+        if self.record_tabs.is_empty()
+            && let Some(current) = &self.selected
+        {
+            self.record_tabs.push(current.clone());
+        }
+        if !self.record_tabs.contains(&id) {
+            self.record_tabs.push(id);
+        }
+    }
+
     fn select_entry(&mut self, id: String) {
         self.page = Page::Vault;
+
+        if !self.record_tabs.contains(&id)
+            && let Some(current) = &self.selected
+            && let Some(tab) = self.record_tabs.iter_mut().find(|tab| *tab == current)
+        {
+            *tab = id.clone();
+        }
 
         if let Some(entry) = self.vault.entries().iter().find(|entry| entry.id == id) {
             self.directories.selected = entry.folder_id.clone();
