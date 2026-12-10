@@ -166,6 +166,9 @@ pub(crate) fn LockedView() -> Element {
                         }
                     }
                 }
+                if base_unlock && !path.is_empty() {
+                    p { class: "unlock-path", "{path}" }
+                }
                 if create || recovering || (!ready && locked.path.is_some()) {
                     p { class: "unlock-description", title: "{path}",
                         if cloud_restore && key_setup { {language.text(Text::CloudRestoreWordsHint)} }
@@ -268,7 +271,17 @@ pub(crate) fn LockedView() -> Element {
                             super::recovery_words::RecoveryWordsInput { readonly: false, disabled: busy }
                         }
                         if recovering {
-                            button { id: "recovery-submit", r#type: "submit", class: "setup-button", disabled: busy, {language.text(Text::ResetPassphraseAndUnlock)} }
+                            div { class: "recovery-submit-actions",
+                                button { id: "recovery-submit", r#type: "submit", class: "setup-button", disabled: busy,
+                                    Symbol { icon: Icon::Reset }
+                                    {language.text(Text::ResetPassphraseAndUnlock)}
+                                }
+                                button { r#type: "button", class: "quiet", disabled: busy,
+                                    onclick: move |_| edit_locked(state, |locked| locked.toggle_recovery()),
+                                    Symbol { icon: Icon::ArrowLeft }
+                                    {language.text(Text::BackToPassphraseUnlock)}
+                                }
+                            }
                         }
                         if cloud_password {
                             if cloud_restore {
@@ -290,7 +303,7 @@ pub(crate) fn LockedView() -> Element {
                     }
                 }
 
-                if ready && (!create || (identity_setup && locked.identity_source.is_none() && locked.unlocking_identity())) {
+                if ready && !recovering && (!create || (identity_setup && locked.identity_source.is_none() && locked.unlocking_identity())) {
                     div { class: "unlock-options",
                         if base_unlock && touch_id {
                             button { r#type: "button", class: "quiet", disabled: busy, onclick: unlock_with_touch_id,

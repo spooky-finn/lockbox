@@ -90,10 +90,10 @@ pub(crate) fn CloudSetupView() -> Element {
             if locked.cloud_recovery.restoring && !locked.cloud_recovery.spaces.is_empty() {
                 p { {language.text(Text::CloudRestoreSelect)} }
                 for (index, space) in locked.cloud_recovery.spaces.iter().enumerate() {
-                    button { r#type: "button", class: "setup-button", disabled: locked.busy(),
+                    button { r#type: "button", class: "setup-button cloud-recovery-space", disabled: locked.busy(),
                         onclick: move |_| edit_locked(state, |locked| locked.choose_cloud_recovery(index)),
-                        {space.name()}
-                        span { class: "muted", " · {space.id()}" }
+                        span { class: "cloud-recovery-space-name", {space.name()} }
+                        span { class: "muted cloud-recovery-space-id", "{space.id()}" }
                     }
                 }
             }

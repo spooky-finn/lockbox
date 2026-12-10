@@ -143,6 +143,7 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
 .lock-emblem .touch-id > .symbol { width: 22px; height: 22px; }
 .lock-emblem button.lock-badge:hover:not(:disabled) { background: #36383b; box-shadow: 0 3px 9px rgb(0 0 0 / 20%); }
 .unlock-title { font-size: 20px; font-weight: 650; line-height: 1.25; letter-spacing: -.5px; }
+.unlock-path { max-width: 100%; margin-top: 6px; color: var(--lock-secondary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
 .unlock-description { max-width: 320px; margin-top: 12px; color: var(--lock-secondary); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .unlock-form { display: flex; flex-direction: column; gap: 12px; width: 240px; max-width: 100%; margin-top: 28px; }
 .lock-screen.recovery-screen { display: flex; flex-direction: column; gap: 24px; }
@@ -172,6 +173,8 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
 @media (max-width: 420px) { .recovery-word-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .recovery-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .recovery-actions > button { flex: 0 1 auto; min-width: 0; padding: 6px 10px; font-size: 12px; }
+.recovery-submit-actions { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.recovery-submit-actions > button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
 .recovery-check { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .recovery-check label { display: grid; gap: 6px; text-align: left; font-size: 12px; }
 .recovery-saved { display: flex; align-items: center; gap: 8px; text-align: left; }
@@ -767,6 +770,9 @@ code { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; overflow-w
 .storage-choice span { font-size: 13px; }
 .cloud-setup { display: flex; flex-direction: column; gap: 8px; width: 100%; margin-top: 20px; text-align: left; }
 .cloud-setup input { width: 100%; padding: 10px 12px; border: 1px solid var(--lock-secondary); border-radius: var(--custom-radius, 8px); background: var(--control); color: var(--lock-ink); }
+.cloud-recovery-space { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; text-align: left; }
+.cloud-recovery-space > span { max-width: 100%; overflow-wrap: anywhere; }
+.cloud-recovery-space-id { font-size: 11px; line-height: 1.4; }
 .lock-screen:has(.cloud-setup) { overflow-y: auto; }
 .setup-button { padding: 10px 14px; border: 1px solid var(--lock-secondary); border-radius: var(--button-radius); color: var(--lock-ink); background: var(--control); cursor: pointer; }
 .setup-button:focus-visible { outline: 2px solid var(--lock-ink); outline-offset: 2px; }
