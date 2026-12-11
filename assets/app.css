@@ -147,7 +147,7 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
 .lock-emblem .touch-id > .symbol { width: 22px; height: 22px; }
 .lock-emblem button.lock-badge:hover:not(:disabled) { background: #36383b; box-shadow: 0 3px 9px rgb(0 0 0 / 20%); }
 .unlock-title { font-size: 20px; font-weight: 650; line-height: 1.25; letter-spacing: -.5px; }
-.unlock-vault-details { position: absolute; z-index: 5; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); display: none; flex-direction: column; gap: 4px; width: max-content; max-width: min(360px, calc(100vw - 48px)); padding: 8px 10px; border: 1px solid var(--lock-secondary); border-radius: var(--button-radius); color: var(--lock-ink); background: var(--lock-canvas); font-size: 11px; line-height: 1.4; text-align: left; overflow-wrap: anywhere; }
+.unlock-vault-details { position: absolute; z-index: 5; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); display: none; flex-direction: column; gap: 4px; width: max-content; max-width: min(360px, calc(100vw - 48px)); padding: 8px 10px; border: 0; border-radius: var(--button-radius); color: var(--lock-ink); background: transparent; font-size: 11px; line-height: 1.4; text-align: center; overflow-wrap: anywhere; }
 .unlock-emblem:hover .unlock-vault-details, .unlock-emblem:focus .unlock-vault-details { display: flex; }
 .unlock-description { max-width: 320px; margin-top: 12px; color: var(--lock-secondary); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .unlock-form { display: flex; flex-direction: column; gap: 12px; width: 240px; max-width: 100%; margin-top: 28px; }
@@ -206,6 +206,7 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
 .base-unlock .unlock-content { animation: unlock-enter 320ms cubic-bezier(.2, .7, .3, 1); }
 .unlock-emblem {
     position: relative;
+    z-index: 1;
     isolation: isolate;
     display: grid;
     place-items: center;
